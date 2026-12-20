@@ -11,3 +11,9 @@
 *.keystore
 !debug.keystore
 _backup_before_redesign/
+
+# Release signing (private)
+signing/
+*.jks
+*.keystore
+keystore.properties

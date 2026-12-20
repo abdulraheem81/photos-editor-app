@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -115,6 +116,7 @@ fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
         title = "LUT Studio — 3D LUT Photo Editor",
+        icon = painterResource("icon.png"),
         state = rememberWindowState(size = DpSize(1440.dp, 920.dp))
     ) {
         StudioTheme {

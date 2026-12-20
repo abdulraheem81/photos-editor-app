@@ -25,13 +25,16 @@ compose.desktop {
             vendor = "PhotoEditor3DLut"
 
             windows {
+                iconFile.set(project.file("icons/icon.ico"))
                 menuGroup = "PhotoEditor3DLut"
                 upgradeUuid = "8d3e4f1a-5c2b-4a9e-9f1d-2b3c4d5e6f7a"
             }
             macOS {
+                iconFile.set(project.file("icons/icon.icns"))
                 bundleID = "com.example.photoeditor3dlut"
             }
             linux {
+                iconFile.set(project.file("icons/icon.png"))
                 packageName = "photo-editor-3d-lut"
             }
         }

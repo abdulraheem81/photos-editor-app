@@ -46,15 +46,39 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Build APK
-        run: gradle :app:assembleDebug --no-daemon
+      # Release signing key from repository secrets (see README → Signing).
+      - name: Restore signing key
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Release signing key restored."
+          else
+            echo "::warning::SIGNING_KEYSTORE_BASE64 secret is not set: the APK will be signed with a temporary debug key."
+          fi
 
-      - name: Collect APK
+      - name: Build signed APK + App Bundle
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
+
+      - name: Verify signature
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
+          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)"
+
+      - name: Collect APK + AAB
         run: |
           mkdir -p release-files
-          cp app/build/outputs/apk/debug/app-debug.apk "release-files/LUT-Studio-${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-files/LUT-Studio-${VERSION_NAME}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release-files/LUT-Studio-${VERSION_NAME}.aab"
+          rm -f "$RUNNER_TEMP/release.jks"
 
-      - name: Upload APK
+      - name: Upload APK + AAB
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -137,12 +161,13 @@ jobs:
 
             | Platform | Download |
             |---|---|
-            | Android | `LUT-Studio-${{ env.VERSION_NAME }}.apk` |
+            | Android (install) | `LUT-Studio-${{ env.VERSION_NAME }}.apk` (signed release) |
+            | Android (Google Play) | `LUT-Studio-${{ env.VERSION_NAME }}.aab` |
             | Windows | `.exe` installer |
             | macOS | `.dmg` |
             | Linux (Debian/Ubuntu) | `.deb` |
 
-            The APK is a debug build: allow installs from unknown sources on your phone.
+            To install the APK, allow installs from unknown sources on your phone.
 
             Built from ${{ github.sha }}.
           files: dist/*

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LUT Studio adaptive icon foreground: a glowing 3D LUT cube with a light glint. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- soft glow under the cube -->
+    <path android:pathData="M54,22 a33,33 0 1,0 0.01,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="53" android:centerY="56" android:gradientRadius="30"
+                android:startColor="#668B5CF6" android:endColor="#008B5CF6"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M53.0,33.0 L72.92,44.5 L53.0,56.0 L33.08,44.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="33.08" android:startY="44.5" android:endX="72.92" android:endY="44.5"
+                android:startColor="#FFF9A8D4" android:endColor="#FFA78BFA"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M33.08,44.5 L53.0,56.0 L53.0,79.0 L33.08,67.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="33.08" android:startY="44.5" android:endX="53.0" android:endY="79.0"
+                android:startColor="#FF8B5CF6" android:endColor="#FF4338CA"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M72.92,44.5 L53.0,56.0 L53.0,79.0 L72.92,67.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="53.0" android:startY="44.5" android:endX="72.92" android:endY="79.0"
+                android:startColor="#FF22D3EE" android:endColor="#FF4F46E5"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M59.64,36.83 L39.72,48.33 M46.36,36.83 L66.28,48.33 M66.28,40.67 L46.36,52.17 M39.72,40.67 L59.64,52.17 M39.72,48.33 L39.72,71.33 M33.08,52.17 L53.00,63.67 M46.36,52.17 L46.36,75.17 M33.08,59.83 L53.00,71.33 M66.28,48.33 L66.28,71.33 M72.92,52.17 L53.00,63.67 M59.64,52.17 L59.64,75.17 M72.92,59.83 L53.00,71.33" android:strokeColor="#40FFFFFF" android:strokeWidth="0.6" android:strokeLineCap="round"/>
+    <path android:pathData="M53.0,33.0 L72.92,44.5 L72.92,67.5 L53.0,79.0 L33.08,67.5 L33.08,44.5 Z M53.0,56.0 L33.08,44.5 M53.0,56.0 L72.92,44.5 M53.0,56.0 L53.0,79.0"
+        android:strokeColor="#CCFFFFFF" android:strokeWidth="1.1" android:strokeLineJoin="round" android:strokeLineCap="round"/>
+    <!-- glint -->
+    <path android:pathData="M71.5,25.5 a10,10 0 1,0 0.01,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="71.5" android:centerY="35.5" android:gradientRadius="10"
+                android:startColor="#AAFFFFFF" android:endColor="#00FFFFFF"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M71.5,29.0 L72.49,34.51 L78.0,35.5 L72.49,36.49 L71.5,42.0 L70.51,36.49 L65.0,35.5 L70.51,34.51 Z" android:fillColor="#FFFFFFFF"/>
+</vector>

@@ -14,12 +14,13 @@ Every push to `main` builds the app and publishes a new release, versioned `1.0.
 
 | Platform | File |
 |---|---|
-| Android | `LUT-Studio-<version>.apk` |
+| Android | `LUT-Studio-<version>.apk` (signed release) |
+| Google Play | `LUT-Studio-<version>.aab` (App Bundle) |
 | Windows | `PhotoEditor3DLut-<version>.exe` |
 | macOS | `PhotoEditor3DLut-<version>.dmg` |
 | Linux (Debian/Ubuntu) | `photo-editor-3d-lut_<version>-1_amd64.deb` |
 
-> The APK is a debug build. To install it, allow installs from unknown sources on your phone.
+> To install the APK, allow installs from unknown sources on your phone.
 
 ## Features
 
@@ -96,6 +97,24 @@ gradle :desktop:packageDeb   # Linux
 ```
 
 You can also open the project in **Android Studio** and run the `app` configuration.
+
+## Signing
+
+Release builds are signed with the LUT Studio release key.
+
+- **Local builds:** put the key in `signing/` with a `signing/keystore.properties` file, then run `gradle :app:assembleRelease`. The `signing/` folder is git-ignored and must never be committed.
+
+  ```properties
+  storeFile=signing/lutstudio-release.jks
+  storePassword=…
+  keyAlias=lutstudio
+  keyPassword=…
+  ```
+- **GitHub Actions:** add these repository secrets under *Settings → Secrets and variables → Actions*:
+  `SIGNING_KEYSTORE_BASE64` (the `.jks` file, base64-encoded), `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` and `SIGNING_KEY_PASSWORD`.
+  The workflow restores the key, builds the signed APK and App Bundle, and checks the signature. Without the secrets, it signs with a temporary debug key.
+
+> **Back up the key.** If you lose it, you can't ship updates to an app already on Google Play.
 
 ## Project structure
 
