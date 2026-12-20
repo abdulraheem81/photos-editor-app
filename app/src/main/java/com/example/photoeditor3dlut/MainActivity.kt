@@ -1,9 +1,11 @@
 package com.example.photoeditor3dlut
 
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,9 +16,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,8 +49,10 @@ import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -78,6 +87,8 @@ import com.example.photoeditor3dlut.ui.studio.GlowProgressBar
 import com.example.photoeditor3dlut.ui.studio.GradientTitle
 import com.example.photoeditor3dlut.ui.studio.HistogramView
 import com.example.photoeditor3dlut.ui.studio.HoldOrb
+import com.example.photoeditor3dlut.ui.studio.ImageExplorer
+import com.example.photoeditor3dlut.ui.studio.SmallPill
 import com.example.photoeditor3dlut.ui.studio.IconOrb
 import com.example.photoeditor3dlut.ui.studio.SegmentedTabs
 import com.example.photoeditor3dlut.ui.studio.StatusToast
@@ -113,6 +124,9 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     var compare by remember { mutableStateOf(false) }
     var holdOriginal by remember { mutableStateOf(false) }
     var showHistogram by rememberSaveable { mutableStateOf(true) }
+    // Built-in explorer: null = closed, 0 = open one photo, 1 = select many (batch)
+    var explorerMode by rememberSaveable { mutableStateOf<Int?>(null) }
+    var lastExplorerMode by rememberSaveable { mutableIntStateOf(0) }
 
     val singlePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -126,8 +140,25 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     val cubePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importCubeLut(uri)
     }
-    val pickSingle = { singlePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-    val pickBulk = { bulkPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val systemPickSingle = { singlePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val systemPickBulk = { bulkPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.refreshLibrary()
+    }
+    val requestLibraryAccess = { permissionLauncher.launch(viewModel.library.requiredPermissions) }
+    val openExplorer = { multi: Boolean ->
+        val m = if (multi) 1 else 0
+        explorerMode = m
+        lastExplorerMode = m
+        viewModel.refreshLibrary()
+        if (!viewModel.library.hasAccess()) requestLibraryAccess()
+    }
+    val pickSingle = { openExplorer(false) }
+    val pickBulk = { openExplorer(true) }
+    val loadThumb: suspend (com.example.photoeditor3dlut.ui.studio.ExplorerImage, Int) -> ImageBitmap? =
+        { img, px -> viewModel.libraryThumbnail(img, px) }
+    BackHandler(enabled = explorerMode != null) { explorerMode = null }
 
     val previewImage = remember(state.singlePreview) { state.singlePreview?.asImageBitmap() }
     val originalImage = remember(state.singleOriginal) { state.singleOriginal?.asImageBitmap() }
@@ -257,6 +288,75 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
+
+        // -------------------------------------------------------------------- Explorer overlay
+        AnimatedVisibility(
+            visible = explorerMode != null,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut() + slideOutVertically { it / 6 }
+        ) {
+            val multi = (explorerMode ?: lastExplorerMode) == 1
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xF206060B), Color(0xFA030306))))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+            ) {
+                ImageExplorer(
+                    images = state.libraryImages,
+                    loading = state.libraryLoading,
+                    multiSelect = multi,
+                    loadThumbnail = loadThumb,
+                    onOpen = { picked ->
+                        explorerMode = null
+                        if (multi) {
+                            mode = 1
+                            viewModel.selectBulkPhotos(picked.map { Uri.parse(it.key) })
+                        } else {
+                            picked.firstOrNull()?.let {
+                                mode = 0
+                                compare = false
+                                viewModel.selectSinglePhoto(Uri.parse(it.key))
+                            }
+                        }
+                    },
+                    onClose = { explorerMode = null },
+                    actions = {
+                        if (state.libraryPartial) {
+                            SmallPill("Manage access", requestLibraryAccess)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        SmallPill("System picker", {
+                            explorerMode = null
+                            if (multi) systemPickBulk() else systemPickSingle()
+                        })
+                    },
+                    emptyContent = if (!state.libraryAccess) {
+                        {
+                            Icon(Icons.Rounded.PhotoLibrary, null, tint = Studio.Violet, modifier = Modifier.size(54.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text("Allow photo access", color = Studio.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "LUT Studio needs access to browse your albums",
+                                color = Studio.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            GlowButton(text = "Allow access", icon = Icons.Rounded.PhotoLibrary, onClick = requestLibraryAccess)
+                            Spacer(Modifier.height(12.dp))
+                            SmallPill("Use system picker instead", {
+                                explorerMode = null
+                                if (multi) systemPickBulk() else systemPickSingle()
+                            })
+                        }
+                    } else null
+                )
+            }
         }
 
         StatusToast(

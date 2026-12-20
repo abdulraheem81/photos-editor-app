@@ -1,0 +1,134 @@
+# LUT Studio — 3D LUT Photo Editor
+
+A cinematic photo editor for **Android** and **desktop** (Windows, macOS, Linux), written in Kotlin with Jetpack Compose and Compose Multiplatform.
+
+Grade your photos with 3D LUT looks and add light, lens and film effects. The interface has aurora lighting, glass panels and neon controls.
+
+![Effects preview](docs/effects_preview.png)
+
+## Download
+
+Every push to `main` builds the app and publishes a new release:
+
+**[Latest release →](https://github.com/abdulraheem81/photos-editor-app/releases/latest)**
+
+| Platform | File |
+|---|---|
+| Android | `PhotoEditor3DLut-*.apk` |
+| Windows | `PhotoEditor3DLut-1.0.0.exe` |
+| macOS | `PhotoEditor3DLut-1.0.0.dmg` |
+| Linux (Debian/Ubuntu) | `photo-editor-3d-lut_1.0.0-1_amd64.deb` |
+
+> The APK is a debug build. To install it, allow installs from unknown sources on your phone.
+
+## Features
+
+### Looks
+- **15 built-in 3D LUT looks**: Teal & Orange, Film Portrait, Vintage Film, Golden Hour, Vivid Pop, Nordic Frost, Bleach Bypass, Aurora, Cyberpunk, Desert Sand, Emerald, Pastel Matte, Moody B&W, Noir Cinema and Original
+- **Import your own `.cube` LUTs** (Adobe / DaVinci Resolve format)
+- **Look strength** slider to blend any look with the original
+- **Live thumbnails** of every look on your own photo
+
+### Light
+Exposure · Contrast · Highlights · Shadows · Clarity (local contrast)
+
+### Color
+Saturation · Vibrance · Temperature · Tint · Matte fade
+
+### Effects
+Bloom glow · Film halation · Light leak · Film grain
+
+### Lens
+Vignette (dark or white) · Chromatic aberration
+
+### Built-in photo explorer
+- Browse all your photos inside the app, grouped by album or folder, with cover thumbnails and photo counts
+- Search by file or folder name
+- Sort by newest, oldest, name or size, with month sections
+- Switch between small and large tiles; large tiles show resolution and file size
+- Multi-select with numbered badges for batch mode
+- **Android:** reads your photo library (asks for permission, and supports Android 14 "selected photos" access). The system photo picker is still one tap away.
+- **Desktop:** scans Pictures, Desktop, Downloads and Documents. Add any folder, refresh, or use the classic file dialog.
+
+### Viewing & comparing
+- Pinch or scroll to zoom, drag to pan, double-tap to reset
+- Split before/after view with a draggable divider
+- Hold a button to see the original
+- Live RGB histogram
+
+### Batch mode
+- Apply one look and your settings to many photos (up to 50 at a time on Android)
+- The batch preview grid updates as you change settings
+- Exports in full resolution with a progress bar
+
+### Export
+- **Android:** full-resolution JPEG saved to `Pictures/PhotoEditor3DLut` (batch exports go to `Pictures/PhotoEditor3DLut/Batch`)
+- **Desktop:** PNG or JPEG, saved wherever you choose
+
+## How the pipeline works
+
+All editing runs in `ImageEngine`, a pure-Kotlin pipeline that uses every CPU core. Each photo goes through these steps in order:
+
+1. **Lens:** chromatic aberration
+2. **Tone:** exposure, white balance, contrast, highlights/shadows, clarity
+3. **Color:** saturation, vibrance
+4. **Look:** 3D LUT with trilinear interpolation, blended by strength, then matte fade
+5. **Light:** bloom and halation from a blurred low-resolution highlight map, then light leak (all screen-blended)
+6. **Finish:** vignette, monochrome film grain
+
+The live preview cancels an old render as soon as you move a slider, so it stays responsive.
+
+## Building from source
+
+Requirements: **JDK 17+**, **Android SDK 35**, **Gradle 8.10+**
+
+```bash
+# Android debug APK  →  app/build/outputs/apk/debug/
+gradle :app:assembleDebug
+
+# Run the desktop app
+gradle :desktop:run
+
+# Desktop installers  →  desktop/build/compose/binaries/
+gradle :desktop:packageExe   # Windows
+gradle :desktop:packageDmg   # macOS
+gradle :desktop:packageDeb   # Linux
+```
+
+You can also open the project in **Android Studio** and run the `app` configuration.
+
+## Project structure
+
+```
+app/                                   Android app
+└─ src/main/java/com/example/photoeditor3dlut/
+   ├─ MainActivity.kt                  Main screen (Studio + Batch)
+   ├─ filter/
+   │  ├─ ImageEngine.kt                Multi-threaded photo pipeline
+   │  ├─ Lut3D.kt                      LUT model + all adjustment settings
+   │  ├─ Lut3DPresets.kt               Built-in looks + .cube parser
+   │  └─ Lut3DProcessor.kt             Bitmap ↔ engine bridge
+   ├─ data/PhotoRepository.kt          Loading, saving, batch export
+   └─ ui/
+      ├─ EditorViewModel.kt            State, previews, jobs
+      └─ studio/                       Design system
+         ├─ StudioDesign.kt            Aurora background, glass, glow, sliders, viewer, histogram
+         └─ StudioControls.kt          Tool dock (Looks / Light / Color / Effects / Lens)
+
+desktop/                               Compose Desktop app (same engine and design)
+└─ src/main/kotlin/com/example/photoeditor3dlut/desktop/
+   ├─ Main.kt                          Desktop window
+   ├─ DesktopLut3D.kt                  BufferedImage ↔ engine bridge
+   ├─ ImageEngine.kt, Lut3D.kt, Lut3DPresets.kt
+   └─ studio/                          Design system
+
+.github/workflows/build-apk.yml        Builds APK + EXE/DMG/DEB and publishes a release
+```
+
+> The engine and design system files are shared as copies: Android and desktop each keep their own, differing only in package name. If you change one, update the other too.
+
+## Tech stack
+
+Kotlin 2.0 · Jetpack Compose (Material 3) · Compose Multiplatform 1.7 · Kotlin Coroutines · Android Photo Picker · MediaStore
+
+Min Android version: **8.0 (API 26)** · Target: **API 35**

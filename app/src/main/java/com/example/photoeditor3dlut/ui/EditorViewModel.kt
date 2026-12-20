@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.graphics.ImageBitmap
 import com.example.photoeditor3dlut.data.BulkResult
+import com.example.photoeditor3dlut.data.MediaLibrary
 import com.example.photoeditor3dlut.data.PhotoRepository
 import com.example.photoeditor3dlut.filter.AdjustmentParams
 import com.example.photoeditor3dlut.filter.Histogram
@@ -13,6 +15,7 @@ import com.example.photoeditor3dlut.filter.ImageEngine
 import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.filter.Lut3DPresets
 import com.example.photoeditor3dlut.filter.Lut3DProcessor
+import com.example.photoeditor3dlut.ui.studio.ExplorerImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,11 +48,18 @@ data class EditorUiState(
     val bulkCompleted: Int = 0,
     val bulkTotal: Int = 0,
     val bulkResults: List<BulkResult> = emptyList(),
-    val bulkMessage: String? = null
+    val bulkMessage: String? = null,
+    // Built-in photo explorer
+    val libraryImages: List<ExplorerImage> = emptyList(),
+    val libraryLoading: Boolean = false,
+    val libraryAccess: Boolean = false,
+    val libraryPartial: Boolean = false
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PhotoRepository(application.applicationContext)
+    val library = MediaLibrary(application.applicationContext)
+    private var libraryJob: Job? = null
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -69,6 +79,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         thumbSource = Triple(ImageEngine.sampleScene(w, h), w, h)
         renderPresetThumbs()
     }
+
+    /** Re-reads permission state and (if allowed) the photo library. */
+    fun refreshLibrary() {
+        val access = library.hasAccess()
+        _uiState.update { it.copy(libraryAccess = access, libraryPartial = library.isPartialAccess()) }
+        if (!access) return
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch {
+            _uiState.update { it.copy(libraryLoading = true) }
+            val images = runCatching { library.queryImages() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(libraryImages = images, libraryLoading = false) }
+        }
+    }
+
+    suspend fun libraryThumbnail(image: ExplorerImage, sizePx: Int): ImageBitmap? = library.thumbnail(image, sizePx)
 
     fun selectSinglePhoto(uri: Uri) {
         viewModelScope.launch {

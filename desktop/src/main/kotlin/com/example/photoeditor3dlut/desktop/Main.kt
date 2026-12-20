@@ -3,6 +3,21 @@ package com.example.photoeditor3dlut.desktop
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.photoeditor3dlut.desktop.studio.ExplorerImage
+import com.example.photoeditor3dlut.desktop.studio.ImageExplorer
+import com.example.photoeditor3dlut.desktop.studio.SmallPill
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -112,6 +127,7 @@ private class Jobs {
     var preview: Job? = null
     var thumbs: Job? = null
     var bulkPreview: Job? = null
+    var library: Job? = null
 }
 
 @Composable
@@ -145,6 +161,13 @@ fun DesktopPhotoEditorApp() {
     var bulkImages by remember { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var isProcessingBulk by remember { mutableStateOf(false) }
     var bulkCompleted by remember { mutableIntStateOf(0) }
+
+    val library = remember { DesktopLibrary() }
+    var explorerMode by remember { mutableStateOf<Int?>(null) }
+    var lastExplorerMode by remember { mutableIntStateOf(0) }
+    var libraryRoots by remember { mutableStateOf(library.defaultRoots()) }
+    var libraryImages by remember { mutableStateOf<List<ExplorerImage>>(emptyList()) }
+    var libraryLoading by remember { mutableStateOf(false) }
 
     fun refreshPreview() {
         val base = singleBase ?: return
@@ -205,6 +228,7 @@ fun DesktopPhotoEditorApp() {
     }
 
     LaunchedEffect(Unit) { refreshThumbnails() }
+    val loadThumb: suspend (ExplorerImage, Int) -> ImageBitmap? = { img, px -> library.thumbnail(img, px) }
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
             delay(3600)
@@ -214,10 +238,13 @@ fun DesktopPhotoEditorApp() {
 
     val imageFilter = FileNameExtensionFilter("Images", "jpg", "jpeg", "png", "bmp", "gif")
 
-    fun pickSingle() {
+    fun browseSingle(): File? {
         val chooser = JFileChooser().apply { fileFilter = imageFilter }
-        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val file = chooser.selectedFile
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return null
+        return chooser.selectedFile
+    }
+
+    fun openSingle(file: File) {
         singleFile = file
         compare = false
         rendering = true
@@ -268,13 +295,17 @@ fun DesktopPhotoEditorApp() {
         }
     }
 
-    fun pickBulk() {
+    fun browseBulk(): List<File> {
         val chooser = JFileChooser().apply {
             isMultiSelectionEnabled = true
             fileFilter = imageFilter
         }
-        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val files = chooser.selectedFiles.toList()
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return emptyList()
+        return chooser.selectedFiles.toList()
+    }
+
+    fun openBulk(files: List<File>) {
+        if (files.isEmpty()) return
         bulkFiles = files
         bulkCompleted = 0
         statusMessage = "${files.size} photos queued for batch grading"
@@ -288,6 +319,38 @@ fun DesktopPhotoEditorApp() {
                 refreshBulkPreviews()
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Built-in explorer
+    fun scanLibrary(roots: List<File> = libraryRoots) {
+        jobs.library?.cancel()
+        libraryLoading = true
+        jobs.library = scope.launch {
+            val found = runCatching { library.scan(roots) }.getOrDefault(emptyList())
+            libraryImages = found
+            libraryLoading = false
+        }
+    }
+
+    fun openExplorer(multi: Boolean) {
+        explorerMode = if (multi) 1 else 0
+        lastExplorerMode = explorerMode ?: 0
+        if (libraryImages.isEmpty() && !libraryLoading) scanLibrary()
+    }
+
+    fun pickSingle() = openExplorer(false)
+    fun pickBulk() = openExplorer(true)
+
+    fun addLibraryFolder() {
+        val chooser = JFileChooser().apply {
+            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+            dialogTitle = "Add a folder to the explorer"
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val dir = chooser.selectedFile
+        if (libraryRoots.none { it.absolutePath == dir.absolutePath }) libraryRoots = libraryRoots + dir
+        scanLibrary()
+        statusMessage = "Added ${dir.name} to the explorer"
     }
 
     fun exportBulk() {
@@ -524,6 +587,81 @@ fun DesktopPhotoEditorApp() {
                         }
                     }
                 }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = explorerMode != null,
+            enter = fadeIn() + slideInVertically { it / 8 },
+            exit = fadeOut() + slideOutVertically { it / 8 }
+        ) {
+            val multi = (explorerMode ?: lastExplorerMode) == 1
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xF206060B), Color(0xFA030306))))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .onPreviewKeyEvent { e ->
+                        if (e.key == Key.Escape && e.type == KeyEventType.KeyUp) {
+                            explorerMode = null
+                            true
+                        } else false
+                    }
+                    .padding(horizontal = 28.dp, vertical = 22.dp)
+            ) {
+                ImageExplorer(
+                    images = libraryImages,
+                    loading = libraryLoading,
+                    multiSelect = multi,
+                    maxSelection = 500,
+                    loadThumbnail = loadThumb,
+                    onOpen = { picked ->
+                        explorerMode = null
+                        val files = picked.map { File(it.key) }
+                        if (multi) {
+                            mode = 1
+                            openBulk(files)
+                        } else {
+                            files.firstOrNull()?.let {
+                                mode = 0
+                                openSingle(it)
+                            }
+                        }
+                    },
+                    onClose = { explorerMode = null },
+                    title = if (multi) "Select photos for batch" else "Open a photo",
+                    actions = {
+                        Text(
+                            libraryRoots.joinToString(" · ") { it.name.ifBlank { it.absolutePath } },
+                            color = Studio.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 320.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        SmallPill("+ Add folder", { addLibraryFolder() })
+                        Spacer(Modifier.width(8.dp))
+                        SmallPill("Refresh", { scanLibrary() })
+                        Spacer(Modifier.width(8.dp))
+                        SmallPill("Browse files…", {
+                            if (multi) {
+                                val files = browseBulk()
+                                if (files.isNotEmpty()) {
+                                    explorerMode = null
+                                    mode = 1
+                                    openBulk(files)
+                                }
+                            } else {
+                                browseSingle()?.let {
+                                    explorerMode = null
+                                    mode = 0
+                                    openSingle(it)
+                                }
+                            }
+                        })
+                    }
+                )
             }
         }
 
