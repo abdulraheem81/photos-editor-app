@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "PhotoEditor3DLut"
-include(":app")
+include(":app", ":desktop")
