@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PhotoEditor3DLut" parent="android:Theme.Material.NoActionBar" />
+    <style name="Theme.PhotoEditor3DLut" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/studio_background</item>
+        <item name="android:colorBackground">@color/studio_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/studio_violet</item>
+    </style>
 </resources>

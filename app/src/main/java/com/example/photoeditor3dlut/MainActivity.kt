@@ -1,15 +1,22 @@
 package com.example.photoeditor3dlut
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,415 +27,386 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.Photo
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.photoeditor3dlut.filter.AdjustmentParams
-import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.ui.EditorUiState
 import com.example.photoeditor3dlut.ui.EditorViewModel
+import com.example.photoeditor3dlut.ui.studio.AuroraBackground
+import com.example.photoeditor3dlut.ui.studio.CompareViewer
+import com.example.photoeditor3dlut.ui.studio.EmptyStageHint
+import com.example.photoeditor3dlut.ui.studio.GlassChip
+import com.example.photoeditor3dlut.ui.studio.GlassPanel
+import com.example.photoeditor3dlut.ui.studio.GlowButton
+import com.example.photoeditor3dlut.ui.studio.GlowProgressBar
+import com.example.photoeditor3dlut.ui.studio.GradientTitle
+import com.example.photoeditor3dlut.ui.studio.HistogramView
+import com.example.photoeditor3dlut.ui.studio.HoldOrb
+import com.example.photoeditor3dlut.ui.studio.IconOrb
+import com.example.photoeditor3dlut.ui.studio.SegmentedTabs
+import com.example.photoeditor3dlut.ui.studio.StatusToast
+import com.example.photoeditor3dlut.ui.studio.Studio
+import com.example.photoeditor3dlut.ui.studio.StudioTheme
+import com.example.photoeditor3dlut.ui.studio.TabItem
+import com.example.photoeditor3dlut.ui.studio.ToolCategory
+import com.example.photoeditor3dlut.ui.studio.ToolDock
+import com.example.photoeditor3dlut.ui.studio.glass
+import com.example.photoeditor3dlut.ui.studio.neonGlow
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            StudioTheme {
                 PhotoEditorApp()
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var category by rememberSaveable { mutableStateOf(ToolCategory.LOOKS) }
+    var compare by remember { mutableStateOf(false) }
+    var holdOriginal by remember { mutableStateOf(false) }
+    var showHistogram by rememberSaveable { mutableStateOf(true) }
 
-    val singlePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) viewModel.selectSinglePhoto(uri)
+    val singlePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            compare = false
+            viewModel.selectSinglePhoto(uri)
+        }
     }
-
-    val bulkPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
-    ) { uris ->
+    val bulkPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)) { uris ->
         if (uris.isNotEmpty()) viewModel.selectBulkPhotos(uris)
     }
-
-    val cubePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val cubePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importCubeLut(uri)
     }
+    val pickSingle = { singlePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val pickBulk = { bulkPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("3D LUT Photo Editor", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    IconButton(onClick = { cubePicker.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Default.FileOpen, contentDescription = "Import .cube LUT")
-                    }
-                    IconButton(onClick = { viewModel.resetAdjustments() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reset adjustments")
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Photo, contentDescription = null) },
-                    label = { Text("Single") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Collections, contentDescription = null) },
-                    label = { Text("Bulk (${state.bulkUris.size})") }
-                )
-            }
+    val previewImage = remember(state.singlePreview) { state.singlePreview?.asImageBitmap() }
+    val originalImage = remember(state.singleOriginal) { state.singleOriginal?.asImageBitmap() }
+    val thumbImages = remember(state.presetThumbs) { state.presetThumbs.mapValues { it.value.asImageBitmap() } }
+    val bulkImages = remember(state.bulkPreviews) { state.bulkPreviews.map { it.asImageBitmap() } }
+
+    val toast = if (mode == 0) state.singleMessage else state.bulkMessage
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(3200)
+            viewModel.clearMessages()
         }
-    ) { padding ->
+    }
+
+    AuroraBackground {
         Column(
-            modifier = Modifier
+            Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
         ) {
-            if (selectedTab == 0) {
-                SingleEditorScreen(
-                    state = state,
-                    onPickPhoto = {
-                        singlePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onSavePhoto = { viewModel.saveSinglePhoto() },
-                    onSelectPreset = { viewModel.selectPreset(it) },
-                    onUpdateAdjustments = { viewModel.updateAdjustments(it) }
-                )
-            } else {
-                BulkEditorScreen(
-                    state = state,
-                    onPickPhotos = {
-                        bulkPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onRunBulk = { viewModel.runBulkExport() },
-                    onSelectPreset = { viewModel.selectPreset(it) },
-                    onUpdateAdjustments = { viewModel.updateAdjustments(it) }
+            // ---------------------------------------------------------------- Header
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    GradientTitle("LUT Studio")
+                    Text("3D LUT · Light · Film", color = Studio.TextSecondary, fontSize = 11.sp, letterSpacing = 0.6.sp)
+                }
+                SegmentedTabs(
+                    items = listOf(
+                        TabItem("Studio", Icons.Rounded.Photo),
+                        TabItem(if (state.bulkUris.isEmpty()) "Batch" else "Batch ${state.bulkUris.size}", Icons.Rounded.Collections)
+                    ),
+                    selectedIndex = mode,
+                    onSelect = { mode = it },
+                    modifier = Modifier.width(210.dp),
+                    height = 42.dp
                 )
             }
-        }
-    }
-}
 
-@Composable
-private fun SingleEditorScreen(
-    state: EditorUiState,
-    onPickPhoto: () -> Unit,
-    onSavePhoto: () -> Unit,
-    onSelectPreset: (Lut3D) -> Unit,
-    onUpdateAdjustments: ((AdjustmentParams) -> AdjustmentParams) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(280.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF18181B))
-                .clickable { onPickPhoto() },
-            contentAlignment = Alignment.Center
-        ) {
-            val preview = state.singlePreview
-            if (preview != null) {
-                Image(
-                    bitmap = preview.asImageBitmap(),
-                    contentDescription = "Edited preview",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.AddPhotoAlternate,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.primary
+            // ---------------------------------------------------------------- Stage
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (mode == 0) {
+                    SingleStage(
+                        state = state,
+                        preview = previewImage,
+                        original = originalImage,
+                        compare = compare,
+                        holdOriginal = holdOriginal,
+                        showHistogram = showHistogram,
+                        onPick = pickSingle,
+                        onToggleCompare = { compare = !compare },
+                        onHold = { holdOriginal = it },
+                        onToggleHistogram = { showHistogram = !showHistogram },
+                        onReset = { viewModel.resetAdjustments() }
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text("Tap to pick a photo", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    BatchStage(state = state, images = bulkImages, onPick = pickBulk)
                 }
             }
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            FilledTonalButton(
-                onClick = onPickPhoto,
-                modifier = Modifier.weight(1f)
+            Spacer(Modifier.height(14.dp))
+
+            // ---------------------------------------------------------------- Dock
+            GlassPanel(
+                modifier = Modifier.fillMaxWidth(),
+                glow = Studio.Violet.copy(alpha = 0.5f),
+                contentPadding = PaddingValues(14.dp)
             ) {
-                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Pick Photo")
+                ToolDock(
+                    category = category,
+                    onCategoryChange = { category = it },
+                    presets = state.presets,
+                    selectedPresetId = state.selectedPreset.id,
+                    presetThumbs = thumbImages,
+                    onSelectPreset = { viewModel.selectPreset(it) },
+                    adjustments = state.adjustments,
+                    onUpdate = { viewModel.updateAdjustments(it) },
+                    contentHeight = 196.dp,
+                    onImportCube = { cubePicker.launch(arrayOf("*/*")) }
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (mode == 0) {
+                        GlowButton(
+                            text = if (state.singleUri == null) "Open photo" else "Replace",
+                            icon = Icons.Rounded.AddPhotoAlternate,
+                            primary = false,
+                            onClick = pickSingle,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlowButton(
+                            text = if (state.isSavingSingle) "Exporting…" else "Export",
+                            icon = Icons.Rounded.IosShare,
+                            enabled = state.singleUri != null,
+                            loading = state.isSavingSingle,
+                            onClick = { viewModel.saveSinglePhoto() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        GlowButton(
+                            text = "Select photos",
+                            icon = Icons.Rounded.Collections,
+                            primary = false,
+                            enabled = !state.isProcessingBulk,
+                            onClick = pickBulk,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlowButton(
+                            text = if (state.isProcessingBulk) "${state.bulkCompleted}/${state.bulkTotal}" else "Export all",
+                            icon = Icons.Rounded.IosShare,
+                            enabled = state.bulkUris.isNotEmpty(),
+                            loading = state.isProcessingBulk,
+                            onClick = { viewModel.runBulkExport() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
-            Button(
-                onClick = onSavePhoto,
-                enabled = state.singleUri != null && !state.isSavingSingle,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.Save, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(if (state.isSavingSingle) "Saving..." else "Save")
-            }
+            Spacer(Modifier.height(12.dp))
         }
 
-        state.singleMessage?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-
-        PresetStrip(
-            presets = state.presets,
-            selected = state.selectedPreset,
-            onSelect = onSelectPreset
-        )
-
-        AdjustmentSliders(
-            adjustments = state.adjustments,
-            onUpdate = onUpdateAdjustments
+        StatusToast(
+            message = toast,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp, start = 24.dp, end = 24.dp)
         )
     }
 }
 
 @Composable
-private fun BulkEditorScreen(
+private fun SingleStage(
     state: EditorUiState,
-    onPickPhotos: () -> Unit,
-    onRunBulk: () -> Unit,
-    onSelectPreset: (Lut3D) -> Unit,
-    onUpdateAdjustments: ((AdjustmentParams) -> AdjustmentParams) -> Unit
+    preview: ImageBitmap?,
+    original: ImageBitmap?,
+    compare: Boolean,
+    holdOriginal: Boolean,
+    showHistogram: Boolean,
+    onPick: () -> Unit,
+    onToggleCompare: () -> Unit,
+    onHold: (Boolean) -> Unit,
+    onToggleHistogram: () -> Unit,
+    onReset: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF18181B),
-            modifier = Modifier.fillMaxWidth()
+    Box(Modifier.fillMaxSize()) {
+        CompareViewer(
+            before = original,
+            after = preview,
+            modifier = Modifier.fillMaxSize(),
+            compare = compare,
+            showOriginal = holdOriginal,
+            busy = state.isRendering || state.isSavingSingle,
+            resetKey = state.singleUri
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            EmptyStageHint(
+                title = "Open a photo",
+                subtitle = "Tap to start grading with light & 3D LUTs",
+                icon = Icons.Rounded.AddPhotoAlternate,
+                onClick = onPick
+            )
+        }
+
+        if (preview != null) {
+            AnimatedVisibility(
+                visible = showHistogram && !compare,
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+            ) {
+                HistogramView(
+                    histogram = state.histogram,
+                    modifier = Modifier
+                        .width(118.dp)
+                        .height(58.dp)
+                        .glass(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .padding(6.dp)
+                )
+            }
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconOrb(Icons.Rounded.BarChart, "Histogram", onToggleHistogram, active = showHistogram, size = 40.dp)
+                IconOrb(Icons.Rounded.Compare, "Split compare", onToggleCompare, active = compare, size = 40.dp)
+                HoldOrb(Icons.Rounded.Visibility, "Hold to see original", onHold, size = 40.dp)
+                IconOrb(Icons.Rounded.Refresh, "Reset adjustments", onReset, enabled = !state.adjustments.isDefault, size = 40.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchStage(
+    state: EditorUiState,
+    images: List<ImageBitmap>,
+    onPick: () -> Unit
+) {
+    GlassPanel(
+        modifier = Modifier.fillMaxSize(),
+        corner = 28.dp,
+        glow = Studio.Violet.copy(alpha = 0.4f),
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        if (state.bulkUris.isEmpty()) {
+            EmptyStageHint(
+                title = "Batch grading",
+                subtitle = "Select up to 50 photos and apply one look",
+                icon = Icons.Rounded.Collections,
+                onClick = onPick
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${state.bulkUris.size} photos", color = Studio.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Look: ${state.selectedPreset.name}", color = Studio.TextSecondary, fontSize = 12.sp)
+                }
+                if (state.bulkUris.size > images.size) {
+                    GlassChip("+${state.bulkUris.size - images.size} MORE")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (state.isProcessingBulk && state.bulkTotal > 0) {
+                GlowProgressBar(state.bulkCompleted.toFloat() / state.bulkTotal)
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (state.bulkUris.isEmpty()) "No photos selected"
-                    else "${state.bulkUris.size} photos ready for batch 3D LUT processing",
-                    style = MaterialTheme.typography.titleSmall
+                    "Rendering ${state.bulkCompleted} of ${state.bulkTotal} in full resolution",
+                    color = Studio.TextSecondary,
+                    fontSize = 12.sp
                 )
                 Spacer(Modifier.height(10.dp))
-                if (state.bulkPreviews.isNotEmpty()) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(6.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(images) { index, img ->
+                    val done = state.bulkResults.getOrNull(index)?.savedUri != null ||
+                        (state.isProcessingBulk && index < state.bulkCompleted)
+                    Box(
+                        Modifier
+                            .aspectRatio(1f)
+                            .neonGlow(if (done) Studio.Cyan else Studio.Violet, 8.dp, 16.dp, 0.6f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
                     ) {
-                        items(state.bulkPreviews) { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                        Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        if (done) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(10.dp)
+                                    .neonGlow(Studio.Cyan, 6.dp, 5.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Studio.Cyan)
                             )
                         }
                     }
                 }
             }
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            FilledTonalButton(
-                onClick = onPickPhotos,
-                enabled = !state.isProcessingBulk,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.Collections, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Select Many")
-            }
-            Button(
-                onClick = onRunBulk,
-                enabled = state.bulkUris.isNotEmpty() && !state.isProcessingBulk,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (state.isProcessingBulk) "Processing..." else "Export All")
-            }
-        }
-
-        if (state.isProcessingBulk && state.bulkTotal > 0) {
-            LinearProgressIndicator(
-                progress = { state.bulkCompleted.toFloat() / state.bulkTotal.toFloat() },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                "${state.bulkCompleted} / ${state.bulkTotal} completed",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        state.bulkMessage?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-
-        PresetStrip(
-            presets = state.presets,
-            selected = state.selectedPreset,
-            onSelect = onSelectPreset
-        )
-
-        AdjustmentSliders(
-            adjustments = state.adjustments,
-            onUpdate = onUpdateAdjustments
-        )
-    }
-}
-
-@Composable
-private fun PresetStrip(
-    presets: List<Lut3D>,
-    selected: Lut3D,
-    onSelect: (Lut3D) -> Unit
-) {
-    Text("3D LUT Presets", style = MaterialTheme.typography.titleSmall)
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(vertical = 4.dp)
-    ) {
-        items(presets, key = { it.id }) { preset ->
-            val isSelected = preset.id == selected.id
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelect(preset) },
-                label = { Text(preset.name) },
-                modifier = if (isSelected) {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                } else {
-                    Modifier
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun AdjustmentSliders(
-    adjustments: AdjustmentParams,
-    onUpdate: ((AdjustmentParams) -> AdjustmentParams) -> Unit
-) {
-    LabeledSlider("Filter Intensity", adjustments.intensity, 0f..1f) { v ->
-        onUpdate { it.copy(intensity = v) }
-    }
-    LabeledSlider("Exposure", adjustments.exposure, -1.5f..1.5f) { v ->
-        onUpdate { it.copy(exposure = v) }
-    }
-    LabeledSlider("Contrast", adjustments.contrast, 0.5f..1.5f) { v ->
-        onUpdate { it.copy(contrast = v) }
-    }
-    LabeledSlider("Saturation", adjustments.saturation, 0f..2f) { v ->
-        onUpdate { it.copy(saturation = v) }
-    }
-    LabeledSlider("Warmth", adjustments.warmth, -1f..1f) { v ->
-        onUpdate { it.copy(warmth = v) }
-    }
-}
-
-@Composable
-private fun LabeledSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit
-) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, style = MaterialTheme.typography.bodySmall)
-            Text(String.format("%.2f", value), style = MaterialTheme.typography.bodySmall)
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range
-        )
     }
 }

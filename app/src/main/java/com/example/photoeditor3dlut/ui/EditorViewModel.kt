@@ -8,15 +8,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.photoeditor3dlut.data.BulkResult
 import com.example.photoeditor3dlut.data.PhotoRepository
 import com.example.photoeditor3dlut.filter.AdjustmentParams
+import com.example.photoeditor3dlut.filter.Histogram
+import com.example.photoeditor3dlut.filter.ImageEngine
 import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.filter.Lut3DPresets
 import com.example.photoeditor3dlut.filter.Lut3DProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -24,9 +29,13 @@ data class EditorUiState(
     val presets: List<Lut3D> = Lut3DPresets.allPresets,
     val selectedPreset: Lut3D = Lut3DPresets.allPresets.first(),
     val adjustments: AdjustmentParams = AdjustmentParams(),
+    val presetThumbs: Map<String, Bitmap> = emptyMap(),
     // Single photo mode
     val singleUri: Uri? = null,
+    val singleOriginal: Bitmap? = null,
     val singlePreview: Bitmap? = null,
+    val histogram: Histogram? = null,
+    val isRendering: Boolean = false,
     val isSavingSingle: Boolean = false,
     val singleMessage: String? = null,
     // Bulk mode
@@ -45,14 +54,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
-    private var singleBaseThumbnail: Bitmap? = null
+    private var singleBase: Bitmap? = null
+    private var bulkBase: List<Bitmap> = emptyList()
+    private var thumbSource: Triple<IntArray, Int, Int>? = null
+
     private var previewJob: Job? = null
+    private var bulkPreviewJob: Job? = null
+    private var thumbJob: Job? = null
+
+    init {
+        // Preview every look on a synthetic sunset until the user opens a photo.
+        val w = 168
+        val h = 120
+        thumbSource = Triple(ImageEngine.sampleScene(w, h), w, h)
+        renderPresetThumbs()
+    }
 
     fun selectSinglePhoto(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(singleUri = uri, singleMessage = null) }
-            singleBaseThumbnail = repository.loadBitmap(uri, maxDimension = 1080)
+            _uiState.update { it.copy(singleUri = uri, singleMessage = null, isRendering = true) }
+            val base = runCatching { repository.loadBitmap(uri, maxDimension = 1440) }.getOrElse { err ->
+                _uiState.update { it.copy(isRendering = false, singleMessage = "Could not open photo: ${err.message}") }
+                return@launch
+            }
+            singleBase = base
+            _uiState.update { it.copy(singleOriginal = base) }
             renderSinglePreview()
+            withContext(Dispatchers.Default) {
+                val mini = Lut3DProcessor.createThumbnail(base, 200)
+                thumbSource = Triple(Lut3DProcessor.pixelsOf(mini), mini.width, mini.height)
+            }
+            renderPresetThumbs()
         }
     }
 
@@ -68,37 +100,78 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     bulkMessage = "${uris.size} photos queued for batch editing"
                 )
             }
-            val thumbs = withContext(Dispatchers.IO) {
+            bulkBase = withContext(Dispatchers.IO) {
                 uris.take(12).mapNotNull { uri ->
-                    runCatching { repository.loadBitmap(uri, maxDimension = 300) }.getOrNull()
+                    runCatching { repository.loadBitmap(uri, maxDimension = 360) }.getOrNull()
                 }
             }
-            _uiState.update { it.copy(bulkPreviews = thumbs) }
+            _uiState.update { it.copy(bulkPreviews = bulkBase) }
+            renderBulkPreviews()
         }
     }
 
     fun selectPreset(preset: Lut3D) {
         _uiState.update { it.copy(selectedPreset = preset) }
-        renderSinglePreview()
+        renderAll()
     }
 
     fun updateAdjustments(transform: (AdjustmentParams) -> AdjustmentParams) {
         _uiState.update { it.copy(adjustments = transform(it.adjustments)) }
-        renderSinglePreview()
+        renderAll()
     }
 
     fun resetAdjustments() {
-        _uiState.update { it.copy(adjustments = AdjustmentParams()) }
+        _uiState.update { it.copy(adjustments = AdjustmentParams(), singleMessage = "All adjustments reset") }
+        renderAll()
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(singleMessage = null, bulkMessage = null) }
+    }
+
+    private fun renderAll() {
         renderSinglePreview()
+        renderBulkPreviews()
     }
 
     private fun renderSinglePreview() {
-        val base = singleBaseThumbnail ?: return
+        val base = singleBase ?: return
         val state = _uiState.value
         previewJob?.cancel()
+        _uiState.update { it.copy(isRendering = true) }
         previewJob = viewModelScope.launch(Dispatchers.Default) {
-            val edited = Lut3DProcessor.apply(base, state.selectedPreset, state.adjustments)
-            _uiState.update { it.copy(singlePreview = edited) }
+            val edited = Lut3DProcessor.apply(base, state.selectedPreset, state.adjustments) { isActive }
+            val hist = Lut3DProcessor.histogram(edited)
+            ensureActive()
+            _uiState.update { it.copy(singlePreview = edited, histogram = hist, isRendering = false) }
+        }
+    }
+
+    private fun renderBulkPreviews() {
+        if (bulkBase.isEmpty()) return
+        val state = _uiState.value
+        val sources = bulkBase
+        bulkPreviewJob?.cancel()
+        bulkPreviewJob = viewModelScope.launch(Dispatchers.Default) {
+            delay(60) // let fast slider drags settle
+            val edited = sources.map { Lut3DProcessor.apply(it, state.selectedPreset, state.adjustments) { isActive } }
+            ensureActive()
+            _uiState.update { it.copy(bulkPreviews = edited) }
+        }
+    }
+
+    private fun renderPresetThumbs() {
+        val (px, w, h) = thumbSource ?: return
+        val presets = _uiState.value.presets
+        thumbJob?.cancel()
+        thumbJob = viewModelScope.launch(Dispatchers.Default) {
+            val map = LinkedHashMap<String, Bitmap>()
+            for (preset in presets) {
+                ensureActive()
+                val out = ImageEngine.process(px, w, h, preset, AdjustmentParams()) { isActive }
+                map[preset.id] = Lut3DProcessor.fromPixels(out, w, h)
+            }
+            _uiState.update { it.copy(presetThumbs = map) }
         }
     }
 
@@ -120,7 +193,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isSavingSingle = false,
                     singleMessage = if (result.isSuccess) {
-                        "Saved to Pictures/PhotoEditor3DLut"
+                        "Exported in full resolution to Pictures/PhotoEditor3DLut"
                     } else {
                         "Save failed: ${result.exceptionOrNull()?.message}"
                     }
@@ -183,10 +256,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         presets = it.presets + lut,
                         selectedPreset = lut,
-                        singleMessage = "Imported 3D LUT (${lut.size}x${lut.size}x${lut.size})"
+                        singleMessage = "Imported 3D LUT ${lut.name} (${lut.size}³)"
                     )
                 }
-                renderSinglePreview()
+                renderAll()
+                renderPresetThumbs()
             }.onFailure { err ->
                 _uiState.update { it.copy(singleMessage = "LUT import failed: ${err.message}") }
             }

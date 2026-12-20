@@ -1,15 +1,18 @@
 package com.example.photoeditor3dlut.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,27 +20,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,24 +47,51 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.example.photoeditor3dlut.desktop.studio.AuroraBackground
+import com.example.photoeditor3dlut.desktop.studio.CompareViewer
+import com.example.photoeditor3dlut.desktop.studio.EmptyStageHint
+import com.example.photoeditor3dlut.desktop.studio.GlassChip
+import com.example.photoeditor3dlut.desktop.studio.GlassPanel
+import com.example.photoeditor3dlut.desktop.studio.GlowButton
+import com.example.photoeditor3dlut.desktop.studio.GlowProgressBar
+import com.example.photoeditor3dlut.desktop.studio.GradientTitle
+import com.example.photoeditor3dlut.desktop.studio.HistogramView
+import com.example.photoeditor3dlut.desktop.studio.HoldOrb
+import com.example.photoeditor3dlut.desktop.studio.IconOrb
+import com.example.photoeditor3dlut.desktop.studio.SectionLabel
+import com.example.photoeditor3dlut.desktop.studio.SegmentedTabs
+import com.example.photoeditor3dlut.desktop.studio.StatusToast
+import com.example.photoeditor3dlut.desktop.studio.Studio
+import com.example.photoeditor3dlut.desktop.studio.StudioTheme
+import com.example.photoeditor3dlut.desktop.studio.TabItem
+import com.example.photoeditor3dlut.desktop.studio.ToolCategory
+import com.example.photoeditor3dlut.desktop.studio.ToolDock
+import com.example.photoeditor3dlut.desktop.studio.neonGlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -71,382 +99,521 @@ import javax.swing.filechooser.FileNameExtensionFilter
 fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
-        title = "3D LUT Photo Editor Pro"
+        title = "LUT Studio — 3D LUT Photo Editor",
+        state = rememberWindowState(size = DpSize(1440.dp, 920.dp))
     ) {
-        MaterialTheme(colorScheme = darkColorScheme()) {
+        StudioTheme {
             DesktopPhotoEditorApp()
         }
     }
 }
 
+private class Jobs {
+    var preview: Job? = null
+    var thumbs: Job? = null
+    var bulkPreview: Job? = null
+}
+
 @Composable
 fun DesktopPhotoEditorApp() {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    val jobs = remember { Jobs() }
+
+    var mode by remember { mutableIntStateOf(0) }
+    var category by remember { mutableStateOf(ToolCategory.LOOKS) }
     var presets by remember { mutableStateOf(Lut3DPresets.allPresets) }
     var selectedPreset by remember { mutableStateOf(presets.first()) }
     var adjustments by remember { mutableStateOf(AdjustmentParams()) }
 
     var singleFile by remember { mutableStateOf<File?>(null) }
     var singleBase by remember { mutableStateOf<BufferedImage?>(null) }
-    var singlePreview by remember { mutableStateOf<BufferedImage?>(null) }
-    var presetThumbs by remember { mutableStateOf<Map<String, BufferedImage>>(emptyMap()) }
+    var originalImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var previewImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var histogram by remember { mutableStateOf<Histogram?>(null) }
+    var rendering by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var thumbSource by remember { mutableStateOf<BufferedImage?>(null) }
+    var presetThumbs by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    var showOriginal by remember { mutableStateOf(false) }
-    var splitCompare by remember { mutableStateOf(false) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var compare by remember { mutableStateOf(false) }
+    var holdOriginal by remember { mutableStateOf(false) }
+    var showHistogram by remember { mutableStateOf(true) }
 
     var bulkFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var bulkBase by remember { mutableStateOf<List<BufferedImage>>(emptyList()) }
+    var bulkImages by remember { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var isProcessingBulk by remember { mutableStateOf(false) }
     var bulkCompleted by remember { mutableIntStateOf(0) }
 
     fun refreshPreview() {
         val base = singleBase ?: return
-        scope.launch(Dispatchers.Default) {
-            val edited = DesktopLut3DProcessor.apply(base, selectedPreset, adjustments)
-            withContext(Dispatchers.Main) { singlePreview = edited }
+        val preset = selectedPreset
+        val adj = adjustments
+        jobs.preview?.cancel()
+        rendering = true
+        jobs.preview = scope.launch(Dispatchers.Default) {
+            val edited = DesktopLut3DProcessor.apply(base, preset, adj) { isActive }
+            val hist = DesktopLut3DProcessor.histogram(edited)
+            val bitmap = edited.toComposeImageBitmap()
+            ensureActive()
+            withContext(Dispatchers.Main) {
+                previewImage = bitmap
+                histogram = hist
+                rendering = false
+            }
         }
     }
 
-    fun generatePresetThumbnails(base: BufferedImage) {
-        scope.launch(Dispatchers.Default) {
-            val mini = DesktopLut3DProcessor.scaleForPreview(base, maxDimension = 140)
-            val map = presets.associate { preset ->
-                preset.id to DesktopLut3DProcessor.apply(mini, preset, AdjustmentParams())
+    fun refreshBulkPreviews() {
+        val sources = bulkBase
+        if (sources.isEmpty()) return
+        val preset = selectedPreset
+        val adj = adjustments
+        jobs.bulkPreview?.cancel()
+        jobs.bulkPreview = scope.launch(Dispatchers.Default) {
+            delay(60)
+            val edited = sources.map { DesktopLut3DProcessor.apply(it, preset, adj) { isActive }.toComposeImageBitmap() }
+            ensureActive()
+            withContext(Dispatchers.Main) { bulkImages = edited }
+        }
+    }
+
+    fun refreshThumbnails() {
+        val all = presets
+        jobs.thumbs?.cancel()
+        jobs.thumbs = scope.launch(Dispatchers.Default) {
+            val src = thumbSource ?: run {
+                val w = 168
+                val h = 120
+                DesktopLut3DProcessor.toImage(ImageEngine.sampleScene(w, h), w, h)
+            }
+            val px = DesktopLut3DProcessor.pixelsOf(src)
+            val map = LinkedHashMap<String, ImageBitmap>()
+            for (preset in all) {
+                ensureActive()
+                val out = ImageEngine.process(px, src.width, src.height, preset, AdjustmentParams()) { isActive }
+                map[preset.id] = DesktopLut3DProcessor.toImage(out, src.width, src.height).toComposeImageBitmap()
             }
             withContext(Dispatchers.Main) { presetThumbs = map }
         }
     }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = {}, label = { Text("Single Studio") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = {}, label = { Text("Bulk Batch (${bulkFiles.size})") })
+    fun refreshAll() {
+        refreshPreview()
+        refreshBulkPreviews()
+    }
+
+    LaunchedEffect(Unit) { refreshThumbnails() }
+    LaunchedEffect(statusMessage) {
+        if (statusMessage != null) {
+            delay(3600)
+            statusMessage = null
+        }
+    }
+
+    val imageFilter = FileNameExtensionFilter("Images", "jpg", "jpeg", "png", "bmp", "gif")
+
+    fun pickSingle() {
+        val chooser = JFileChooser().apply { fileFilter = imageFilter }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile
+        singleFile = file
+        compare = false
+        rendering = true
+        scope.launch(Dispatchers.IO) {
+            val loaded = runCatching { ImageIO.read(file) }.getOrNull()
+            if (loaded == null) {
+                withContext(Dispatchers.Main) {
+                    rendering = false
+                    statusMessage = "Could not read ${file.name}"
+                }
+                return@launch
+            }
+            val scaled = DesktopLut3DProcessor.scaleForPreview(loaded)
+            val thumb = DesktopLut3DProcessor.scaleForPreview(scaled, maxDimension = 200)
+            val original = scaled.toComposeImageBitmap()
+            withContext(Dispatchers.Main) {
+                singleBase = scaled
+                originalImage = original
+                thumbSource = thumb
+                refreshPreview()
+                refreshThumbnails()
             }
         }
-    ) { padding ->
-        Row(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+    }
+
+    fun saveSingle() {
+        val file = singleFile ?: return
+        val chooser = JFileChooser().apply {
+            selectedFile = File(file.parentFile, "edited_${file.nameWithoutExtension}.png")
+            fileFilter = FileNameExtensionFilter("PNG or JPEG", "png", "jpg", "jpeg")
+        }
+        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val outFile = chooser.selectedFile
+        val preset = selectedPreset
+        val adj = adjustments
+        saving = true
+        scope.launch(Dispatchers.Default) {
+            val result = runCatching {
+                val full = ImageIO.read(file) ?: error("Cannot read source image")
+                val edited = DesktopLut3DProcessor.apply(full, preset, adj)
+                writeImage(edited, outFile)
+            }
+            withContext(Dispatchers.Main) {
+                saving = false
+                statusMessage = if (result.isSuccess) "Exported full resolution → ${outFile.name}"
+                else "Export failed: ${result.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun pickBulk() {
+        val chooser = JFileChooser().apply {
+            isMultiSelectionEnabled = true
+            fileFilter = imageFilter
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val files = chooser.selectedFiles.toList()
+        bulkFiles = files
+        bulkCompleted = 0
+        statusMessage = "${files.size} photos queued for batch grading"
+        scope.launch(Dispatchers.IO) {
+            val thumbs = files.take(16).mapNotNull { f ->
+                runCatching { ImageIO.read(f)?.let { DesktopLut3DProcessor.scaleForPreview(it, maxDimension = 360) } }.getOrNull()
+            }
+            withContext(Dispatchers.Main) {
+                bulkBase = thumbs
+                bulkImages = thumbs.map { it.toComposeImageBitmap() }
+                refreshBulkPreviews()
+            }
+        }
+    }
+
+    fun exportBulk() {
+        val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val outDir = chooser.selectedFile
+        val files = bulkFiles
+        val preset = selectedPreset
+        val adj = adjustments
+        isProcessingBulk = true
+        bulkCompleted = 0
+        scope.launch(Dispatchers.Default) {
+            val semaphore = Semaphore(3)
+            val failures = AtomicInteger(0)
+            files.map { file ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            val img = ImageIO.read(file) ?: error("unreadable")
+                            val edited = DesktopLut3DProcessor.apply(img, preset, adj)
+                            writeImage(edited, File(outDir, "edited_${file.nameWithoutExtension}.png"))
+                        }.onFailure { failures.incrementAndGet() }
+                        withContext(Dispatchers.Main) { bulkCompleted += 1 }
+                    }
+                }
+            }.awaitAll()
+            withContext(Dispatchers.Main) {
+                isProcessingBulk = false
+                val failed = failures.get()
+                statusMessage = "Batch complete: ${files.size - failed} saved to ${outDir.name}" +
+                    if (failed > 0) " ($failed failed)" else ""
+            }
+        }
+    }
+
+    fun importCube() {
+        val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter("3D LUT (.cube)", "cube") }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile
+        runCatching {
+            file.inputStream().use { Lut3DPresets.parseCube("custom_${System.currentTimeMillis()}", file.nameWithoutExtension, it) }
+        }.onSuccess { lut ->
+            presets = presets + lut
+            selectedPreset = lut
+            category = ToolCategory.LOOKS
+            refreshAll()
+            refreshThumbnails()
+            statusMessage = "Loaded 3D LUT ${lut.name} (${lut.size}³)"
+        }.onFailure { err ->
+            statusMessage = "Failed to load .cube: ${err.message}"
+        }
+    }
+
+    AuroraBackground {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(22.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1.4f).fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            // ------------------------------------------------------------ Header
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clipToBounds()
-                        .background(Color(0xFF101014))
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                if (zoom > 1f) {
-                                    panOffset = Offset(panOffset.x + dragAmount.x, panOffset.y + dragAmount.y)
-                                }
-                            }
-                        },
+                    Modifier
+                        .size(42.dp)
+                        .neonGlow(Studio.Violet, 16.dp, 14.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Studio.AccentBrush)
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    val activeImg = if (showOriginal) singleBase else singlePreview
-                    if (splitCompare && singleBase != null && singlePreview != null) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                Image(
-                                    bitmap = singleBase!!.toComposeImageBitmap(),
-                                    contentDescription = "Before",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
-                                )
-                                Text(
-                                    "BEFORE",
-                                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            Spacer(Modifier.width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.5f)))
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                Image(
-                                    bitmap = singlePreview!!.toComposeImageBitmap(),
-                                    contentDescription = "After",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
-                                )
-                                Text(
-                                    "AFTER",
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-                                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                    Text("L", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    GradientTitle("LUT Studio", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
+                    Text("3D LUT grading · cinematic light · film & lens effects", color = Studio.TextSecondary, fontSize = 12.sp)
+                }
+                SegmentedTabs(
+                    items = listOf(
+                        TabItem("Studio", Icons.Rounded.Photo),
+                        TabItem(if (bulkFiles.isEmpty()) "Batch" else "Batch · ${bulkFiles.size}", Icons.Rounded.Collections)
+                    ),
+                    selectedIndex = mode,
+                    onSelect = { mode = it },
+                    modifier = Modifier.width(300.dp),
+                    height = 46.dp
+                )
+                Spacer(Modifier.width(16.dp))
+                IconOrb(Icons.Rounded.FileOpen, "Import .cube LUT", { importCube() })
+                Spacer(Modifier.width(10.dp))
+                IconOrb(
+                    Icons.Rounded.Refresh,
+                    "Reset adjustments",
+                    {
+                        adjustments = AdjustmentParams()
+                        selectedPreset = presets.first()
+                        refreshAll()
+                        statusMessage = "Reset to original"
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                // -------------------------------------------------------- Stage
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    if (mode == 0) {
+                        CompareViewer(
+                            before = originalImage,
+                            after = previewImage,
+                            modifier = Modifier.fillMaxSize(),
+                            compare = compare,
+                            showOriginal = holdOriginal,
+                            busy = rendering || saving,
+                            resetKey = singleFile
+                        ) {
+                            EmptyStageHint(
+                                title = "Open a photo",
+                                subtitle = "Click to start grading · scroll to zoom · drag to pan",
+                                icon = Icons.Rounded.AddPhotoAlternate,
+                                onClick = { pickSingle() }
+                            )
+                        }
+                        if (previewImage != null) {
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                IconOrb(Icons.Rounded.BarChart, "Histogram", { showHistogram = !showHistogram }, active = showHistogram)
+                                IconOrb(Icons.Rounded.Compare, "Split compare", { compare = !compare }, active = compare)
+                                HoldOrb(Icons.Rounded.Visibility, "Hold to see original", { holdOriginal = it })
                             }
                         }
-                    } else if (activeImg != null) {
-                        Image(
-                            bitmap = activeImg.toComposeImageBitmap(),
-                            contentDescription = "Preview",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer(
-                                    scaleX = zoom,
-                                    scaleY = zoom,
-                                    translationX = panOffset.x,
-                                    translationY = panOffset.y
-                                ),
-                            contentScale = ContentScale.Fit
-                        )
                     } else {
-                        Text("Pick a photo to open the 3D LUT Studio", color = Color.Gray)
+                        BatchStage(
+                            files = bulkFiles,
+                            images = bulkImages,
+                            presetName = selectedPreset.name,
+                            processing = isProcessingBulk,
+                            completed = bulkCompleted,
+                            onPick = { pickBulk() }
+                        )
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF18181B),
-                    modifier = Modifier.fillMaxWidth()
+                Spacer(Modifier.width(20.dp))
+
+                // -------------------------------------------------------- Inspector
+                GlassPanel(
+                    modifier = Modifier
+                        .width(410.dp)
+                        .fillMaxHeight(),
+                    glow = Studio.Violet.copy(alpha = 0.5f),
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    AnimatedVisibility(
+                        visible = mode == 0 && showHistogram && previewImage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
                     ) {
-                        Text("Zoom ${String.format("%.1fx", zoom)}", style = MaterialTheme.typography.labelMedium)
-                        Slider(
-                            value = zoom,
-                            onValueChange = {
-                                zoom = it
-                                if (it == 1f) panOffset = Offset.Zero
-                            },
-                            valueRange = 1f..4f,
-                            modifier = Modifier.width(120.dp)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Original", style = MaterialTheme.typography.labelMedium)
-                            Spacer(Modifier.width(6.dp))
-                            Switch(checked = showOriginal, onCheckedChange = { showOriginal = it })
+                        Column {
+                            SectionLabel("Histogram")
+                            Spacer(Modifier.height(8.dp))
+                            HistogramView(
+                                histogram = histogram,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(96.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Black.copy(alpha = 0.35f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                                    .padding(8.dp)
+                            )
+                            Spacer(Modifier.height(16.dp))
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Split", style = MaterialTheme.typography.labelMedium)
-                            Spacer(Modifier.width(6.dp))
-                            Switch(checked = splitCompare, onCheckedChange = { splitCompare = it })
+                    }
+                    ToolDock(
+                        category = category,
+                        onCategoryChange = { category = it },
+                        presets = presets,
+                        selectedPresetId = selectedPreset.id,
+                        presetThumbs = presetThumbs,
+                        onSelectPreset = {
+                            selectedPreset = it
+                            refreshAll()
+                        },
+                        adjustments = adjustments,
+                        onUpdate = { transform ->
+                            adjustments = transform(adjustments)
+                            refreshAll()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentHeight = null,
+                        onImportCube = { importCube() }
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (mode == 0) {
+                            GlowButton(
+                                text = if (singleFile == null) "Open photo" else "Replace",
+                                icon = Icons.Rounded.AddPhotoAlternate,
+                                primary = false,
+                                onClick = { pickSingle() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlowButton(
+                                text = if (saving) "Exporting…" else "Export",
+                                icon = Icons.Rounded.Save,
+                                enabled = singleFile != null,
+                                loading = saving,
+                                onClick = { saveSingle() },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            GlowButton(
+                                text = "Select photos",
+                                icon = Icons.Rounded.Collections,
+                                primary = false,
+                                enabled = !isProcessingBulk,
+                                onClick = { pickBulk() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlowButton(
+                                text = if (isProcessingBulk) "$bulkCompleted/${bulkFiles.size}" else "Export all",
+                                icon = Icons.Rounded.Save,
+                                enabled = bulkFiles.isNotEmpty(),
+                                loading = isProcessingBulk,
+                                onClick = { exportBulk() },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        Spacer(Modifier.weight(1f))
-                        OutlinedButton(onClick = {
-                            val chooser = JFileChooser().apply {
-                                fileFilter = FileNameExtensionFilter("3D LUT (.cube)", "cube")
-                            }
-                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                val file = chooser.selectedFile
-                                runCatching {
-                                    file.inputStream().use {
-                                        Lut3DPresets.parseCube("custom_${System.currentTimeMillis()}", file.nameWithoutExtension, it)
-                                    }
-                                }.onSuccess { lut ->
-                                    presets = presets + lut
-                                    selectedPreset = lut
-                                    refreshPreview()
-                                    singleBase?.let { generatePresetThumbnails(it) }
-                                    statusMessage = "Loaded .cube 3D LUT: ${lut.name}"
-                                }.onFailure { err ->
-                                    statusMessage = "Failed to load .cube: ${err.message}"
-                                }
-                            }
-                        }) { Text("Import .cube") }
                     }
                 }
             }
+        }
 
-            Column(
-                modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        StatusToast(
+            message = statusMessage,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp)
+        )
+    }
+}
+
+@Composable
+private fun BatchStage(
+    files: List<File>,
+    images: List<ImageBitmap>,
+    presetName: String,
+    processing: Boolean,
+    completed: Int,
+    onPick: () -> Unit
+) {
+    GlassPanel(
+        modifier = Modifier.fillMaxSize(),
+        corner = 28.dp,
+        glow = Studio.Violet.copy(alpha = 0.4f),
+        contentPadding = PaddingValues(20.dp)
+    ) {
+        if (files.isEmpty()) {
+            EmptyStageHint(
+                title = "Batch grading",
+                subtitle = "Select many photos and apply one look in full resolution",
+                icon = Icons.Rounded.Collections,
+                onClick = onPick
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${files.size} photos", color = Studio.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Look: $presetName · live preview of your settings", color = Studio.TextSecondary, fontSize = 13.sp)
+                }
+                if (files.size > images.size) GlassChip("+${files.size - images.size} MORE")
+            }
+            Spacer(Modifier.height(16.dp))
+            if (processing && files.isNotEmpty()) {
+                GlowProgressBar(completed.toFloat() / files.size)
+                Spacer(Modifier.height(8.dp))
+                Text("Rendering $completed of ${files.size}", color = Studio.TextSecondary, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(180.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(8.dp),
+                modifier = Modifier.fillMaxSize()
             ) {
-                if (tab == 0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val chooser = JFileChooser().apply {
-                                    fileFilter = FileNameExtensionFilter("Images", "jpg", "jpeg", "png", "bmp")
-                                }
-                                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    val file = chooser.selectedFile
-                                    singleFile = file
-                                    zoom = 1f
-                                    panOffset = Offset.Zero
-                                    scope.launch(Dispatchers.IO) {
-                                        val loaded = ImageIO.read(file)
-                                        val scaled = DesktopLut3DProcessor.scaleForPreview(loaded)
-                                        withContext(Dispatchers.Main) {
-                                            singleBase = scaled
-                                            refreshPreview()
-                                            generatePresetThumbnails(scaled)
-                                        }
-                                    }
-                                }
-                            }
-                        ) { Text("Pick Photo") }
-
-                        Button(
-                            modifier = Modifier.weight(1f),
-                            enabled = singleFile != null,
-                            onClick = {
-                                val file = singleFile ?: return@Button
-                                val chooser = JFileChooser().apply {
-                                    selectedFile = File(file.parentFile, "edited_${file.nameWithoutExtension}.png")
-                                }
-                                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    val outFile = chooser.selectedFile
-                                    scope.launch(Dispatchers.Default) {
-                                        val full = ImageIO.read(file)
-                                        val edited = DesktopLut3DProcessor.apply(full, selectedPreset, adjustments)
-                                        ImageIO.write(edited, "png", outFile)
-                                        withContext(Dispatchers.Main) { statusMessage = "Saved to ${outFile.absolutePath}" }
-                                    }
-                                }
-                            }
-                        ) { Text("Save PNG") }
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
-                            modifier = Modifier.weight(1f),
-                            enabled = !isProcessingBulk,
-                            onClick = {
-                                val chooser = JFileChooser().apply {
-                                    isMultiSelectionEnabled = true
-                                    fileFilter = FileNameExtensionFilter("Images", "jpg", "jpeg", "png", "bmp")
-                                }
-                                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    bulkFiles = chooser.selectedFiles.toList()
-                                    statusMessage = "${bulkFiles.size} photos queued for batch 3D LUT"
-                                }
-                            }
-                        ) { Text("Select Many") }
-
-                        Button(
-                            modifier = Modifier.weight(1f),
-                            enabled = bulkFiles.isNotEmpty() && !isProcessingBulk,
-                            onClick = {
-                                val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-                                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    val outDir = chooser.selectedFile
-                                    isProcessingBulk = true
-                                    bulkCompleted = 0
-                                    scope.launch(Dispatchers.Default) {
-                                        bulkFiles.map { file ->
-                                            async {
-                                                val img = ImageIO.read(file)
-                                                val edited = DesktopLut3DProcessor.apply(img, selectedPreset, adjustments)
-                                                ImageIO.write(edited, "png", File(outDir, "edited_${file.nameWithoutExtension}.png"))
-                                                withContext(Dispatchers.Main) { bulkCompleted += 1 }
-                                            }
-                                        }.awaitAll()
-                                        withContext(Dispatchers.Main) {
-                                            isProcessingBulk = false
-                                            statusMessage = "Batch complete: ${bulkFiles.size} saved to ${outDir.absolutePath}"
-                                        }
-                                    }
-                                }
-                            }
-                        ) { Text(if (isProcessingBulk) "Processing..." else "Export All") }
-                    }
-
-                    if (isProcessingBulk && bulkFiles.isNotEmpty()) {
-                        LinearProgressIndicator(
-                            progress = { bulkCompleted.toFloat() / bulkFiles.size.toFloat() },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text("$bulkCompleted / ${bulkFiles.size} completed")
-                    }
-                }
-
-                statusMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("3D LUT Presets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = {
-                        adjustments = AdjustmentParams()
-                        selectedPreset = presets.first()
-                        refreshPreview()
-                    }) { Text("Reset") }
-                }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(presets, key = { it.id }) { preset ->
-                        val isSelected = preset.id == selectedPreset.id
-                        val thumb = presetThumbs[preset.id]
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                itemsIndexed(images) { index, img ->
+                    val done = processing && index < completed
+                    Box(
+                        Modifier
+                            .aspectRatio(1f)
+                            .neonGlow(if (done) Studio.Cyan else Studio.Violet, 10.dp, 18.dp, 0.6f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                    ) {
+                        Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        Text(
+                            files.getOrNull(index)?.name ?: "",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            maxLines = 1,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.DarkGray,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    selectedPreset = preset
-                                    refreshPreview()
-                                }
-                                .padding(6.dp)
-                        ) {
-                            if (thumb != null) {
-                                Image(
-                                    bitmap = thumb.toComposeImageBitmap(),
-                                    contentDescription = preset.name,
-                                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Spacer(Modifier.height(4.dp))
-                            }
-                            Text(preset.name, style = MaterialTheme.typography.labelSmall)
-                        }
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
-                }
-
-                DesktopSlider("Filter Intensity", adjustments.intensity, 0f..1f) {
-                    adjustments = adjustments.copy(intensity = it); refreshPreview()
-                }
-                DesktopSlider("Exposure", adjustments.exposure, -1.5f..1.5f) {
-                    adjustments = adjustments.copy(exposure = it); refreshPreview()
-                }
-                DesktopSlider("Contrast", adjustments.contrast, 0.5f..1.5f) {
-                    adjustments = adjustments.copy(contrast = it); refreshPreview()
-                }
-                DesktopSlider("Saturation", adjustments.saturation, 0f..2f) {
-                    adjustments = adjustments.copy(saturation = it); refreshPreview()
-                }
-                DesktopSlider("Warmth", adjustments.warmth, -1f..1f) {
-                    adjustments = adjustments.copy(warmth = it); refreshPreview()
                 }
             }
         }
     }
 }
 
-@Composable
-private fun DesktopSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit
-) {
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodySmall)
-            Text(String.format("%.2f", value), style = MaterialTheme.typography.bodySmall)
-        }
-        Slider(value = value, onValueChange = onValueChange, valueRange = range)
+private fun writeImage(image: BufferedImage, file: File) {
+    val ext = file.extension.lowercase()
+    if (ext == "jpg" || ext == "jpeg") {
+        ImageIO.write(DesktopLut3DProcessor.toRgb(image), "jpg", file)
+    } else {
+        val target = if (ext == "png") file else File(file.parentFile, file.name + ".png")
+        ImageIO.write(image, "png", target)
     }
 }

@@ -10,3 +10,4 @@
 .cxx
 *.keystore
 !debug.keystore
+_backup_before_redesign/
