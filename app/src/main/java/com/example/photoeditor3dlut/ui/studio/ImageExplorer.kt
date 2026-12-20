@@ -1,6 +1,5 @@
 package com.example.photoeditor3dlut.ui.studio
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -341,7 +340,8 @@ fun ImageExplorer(
             }
 
             // ------------------------------------------------------------ Selection bar
-            AnimatedVisibility(
+            // Fully qualified: inside Column, the ColumnScope overload would be picked otherwise.
+            androidx.compose.animation.AnimatedVisibility(
                 visible = multiSelect && selected.isNotEmpty(),
                 enter = fadeIn() + slideInVertically { it },
                 exit = fadeOut() + slideOutVertically { it },

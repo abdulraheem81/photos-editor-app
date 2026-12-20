@@ -20,7 +20,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "PhotoEditor3DLut"
-            packageVersion = "1.0.0"
+            packageVersion = System.getenv("VERSION_NAME") ?: "1.0.0"
             description = "3D LUT Photo Editor with Bulk Batch Mode"
             vendor = "PhotoEditor3DLut"
 

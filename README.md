@@ -8,16 +8,16 @@ Grade your photos with 3D LUT looks and add light, lens and film effects. The in
 
 ## Download
 
-Every push to `main` builds the app and publishes a new release:
+Every push to `main` builds the app and publishes a new release, versioned `1.0.<build number>`:
 
 **[Latest release →](https://github.com/abdulraheem81/photos-editor-app/releases/latest)**
 
 | Platform | File |
 |---|---|
-| Android | `PhotoEditor3DLut-*.apk` |
-| Windows | `PhotoEditor3DLut-1.0.0.exe` |
-| macOS | `PhotoEditor3DLut-1.0.0.dmg` |
-| Linux (Debian/Ubuntu) | `photo-editor-3d-lut_1.0.0-1_amd64.deb` |
+| Android | `LUT-Studio-<version>.apk` |
+| Windows | `PhotoEditor3DLut-<version>.exe` |
+| macOS | `PhotoEditor3DLut-<version>.dmg` |
+| Linux (Debian/Ubuntu) | `photo-editor-3d-lut_<version>-1_amd64.deb` |
 
 > The APK is a debug build. To install it, allow installs from unknown sources on your phone.
 
