@@ -1,6 +1,7 @@
 package com.example.photoeditor3dlut
 
 import android.graphics.Color as AndroidColor
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -80,7 +82,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.photoeditor3dlut.ui.EditorUiState
 import com.example.photoeditor3dlut.ui.EditorViewModel
+import com.example.photoeditor3dlut.ui.studio.AboutPanel
 import com.example.photoeditor3dlut.ui.studio.AuroraBackground
+import com.example.photoeditor3dlut.ui.studio.DeveloperInfo
 import com.example.photoeditor3dlut.ui.studio.CompareViewer
 import com.example.photoeditor3dlut.ui.studio.EmptyStageHint
 import com.example.photoeditor3dlut.ui.studio.GlassChip
@@ -150,6 +154,11 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     val activity = LocalContext.current.findActivity()
     var proPrompt by remember { mutableStateOf<Lut3D?>(null) }
     var showProDialog by remember { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val versionName = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0"
+    }
     LaunchedEffect(Unit) {
         viewModel.exportFinished.collect {
             delay(700) // let the "Exported" toast appear first
@@ -196,6 +205,7 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     BackHandler(enabled = explorerMode != null) { explorerMode = null }
     BackHandler(enabled = exportMode != null) { exportMode = null }
     BackHandler(enabled = showProDialog) { showProDialog = false }
+    BackHandler(enabled = showAbout) { showAbout = false }
     val openExport = { multi: Boolean ->
         val m = if (multi) 1 else 0
         exportMode = m
@@ -238,6 +248,8 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                     GradientTitle("LUT Studio")
                     Text("3D LUT · Light · Film", color = Studio.TextSecondary, fontSize = 11.sp, letterSpacing = 0.6.sp)
                 }
+                IconOrb(Icons.Rounded.Info, "About", { showAbout = true }, size = 40.dp)
+                Spacer(Modifier.width(8.dp))
                 SegmentedTabs(
                     items = listOf(
                         TabItem("Studio", Icons.Rounded.Photo),
@@ -245,7 +257,7 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                     ),
                     selectedIndex = mode,
                     onSelect = { mode = it },
-                    modifier = Modifier.width(210.dp),
+                    modifier = Modifier.width(196.dp),
                     height = 42.dp
                 )
             }
@@ -481,6 +493,27 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                 }
             },
             onDismiss = { showProDialog = false }
+        )
+
+        // -------------------------------------------------------------------- About
+        AboutPanel(
+            visible = showAbout,
+            version = versionName,
+            onEmail = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${DeveloperInfo.EMAIL}"))
+                            .putExtra(Intent.EXTRA_SUBJECT, "LUT Studio")
+                    )
+                }.onFailure { viewModel.showMessage("No email app found") }
+            },
+            onPhone = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${DeveloperInfo.phoneDigits}")))
+                }.onFailure { viewModel.showMessage("No phone app found") }
+            },
+            onCopied = { viewModel.showMessage(it) },
+            onDismiss = { showAbout = false }
         )
 
         StatusToast(

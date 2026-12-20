@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -83,7 +84,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.example.photoeditor3dlut.desktop.studio.AboutPanel
 import com.example.photoeditor3dlut.desktop.studio.AuroraBackground
+import com.example.photoeditor3dlut.desktop.studio.DeveloperInfo
 import com.example.photoeditor3dlut.desktop.studio.CompareViewer
 import com.example.photoeditor3dlut.desktop.studio.EmptyStageHint
 import com.example.photoeditor3dlut.desktop.studio.GlassChip
@@ -166,6 +169,7 @@ fun DesktopPhotoEditorApp() {
     var compare by remember { mutableStateOf(false) }
     var holdOriginal by remember { mutableStateOf(false) }
     var showHistogram by remember { mutableStateOf(true) }
+    var showAbout by remember { mutableStateOf(false) }
 
     var bulkFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var bulkBase by remember { mutableStateOf<List<BufferedImage>>(emptyList()) }
@@ -480,6 +484,8 @@ fun DesktopPhotoEditorApp() {
                     height = 46.dp
                 )
                 Spacer(Modifier.width(16.dp))
+                IconOrb(Icons.Rounded.Info, "About", { showAbout = true })
+                Spacer(Modifier.width(10.dp))
                 IconOrb(Icons.Rounded.FileOpen, "Import .cube LUT", { importCube() })
                 Spacer(Modifier.width(10.dp))
                 IconOrb(
@@ -757,6 +763,21 @@ fun DesktopPhotoEditorApp() {
                 }
             }
         }
+
+        AboutPanel(
+            visible = showAbout,
+            version = System.getProperty("jpackage.app-version") ?: "dev",
+            onEmail = {
+                runCatching { java.awt.Desktop.getDesktop().mail(java.net.URI("mailto:${DeveloperInfo.EMAIL}?subject=LUT%20Studio")) }
+                    .onFailure { statusMessage = "No email app found" }
+            },
+            onPhone = {
+                runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI("tel:${DeveloperInfo.phoneDigits}")) }
+                    .onFailure { statusMessage = "No calling app found — use the copy button" }
+            },
+            onCopied = { statusMessage = it },
+            onDismiss = { showAbout = false }
+        )
 
         StatusToast(
             message = statusMessage,
