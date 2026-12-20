@@ -25,7 +25,10 @@ Every push to `main` builds the app and publishes a new release, versioned `1.0.
 ## Features
 
 ### Looks
-- **15 built-in 3D LUT looks**: Teal & Orange, Film Portrait, Vintage Film, Golden Hour, Vivid Pop, Nordic Frost, Bleach Bypass, Aurora, Cyberpunk, Desert Sand, Emerald, Pastel Matte, Moody B&W, Noir Cinema and Original
+- **115 built-in 3D LUT looks** in 11 groups, with category filter chips:
+  - **Signature (15):** Teal & Orange, Film Portrait, Vintage Film, Golden Hour, Vivid Pop, Nordic Frost, Bleach Bypass, Aurora, Cyberpunk, Desert Sand, Emerald, Pastel Matte, Moody B&W, Noir Cinema and Original
+  - **10 photography subjects, 10 looks each:** Portrait · Landscape · Street · Night & City · Food · Wedding · Travel · Nature & Wildlife · Architecture · Black & White
+  - Subject looks are built from photographic recipes: tone curve, white balance, split toning, black lift, highlight roll-off, and selective control of skin, foliage and skies. Each one's 3D LUT is generated the first time you use it.
 - **Import your own `.cube` LUTs** (Adobe / DaVinci Resolve format)
 - **Look strength** slider to blend any look with the original
 - **Live thumbnails** of every look on your own photo
@@ -65,6 +68,14 @@ Vignette (dark or white) · Chromatic aberration
 ### Export
 - **Android:** full-resolution JPEG saved to `Pictures/PhotoEditor3DLut` (batch exports go to `Pictures/PhotoEditor3DLut/Batch`)
 - **Desktop:** PNG or JPEG, saved wherever you choose
+
+### Ads (Android)
+The Android app uses **Unity Ads** (SDK 4.20.1, Game ID `800545271`):
+- **Banner** (`BP_Banner_Android`) under the editing dock. It takes no space until an ad loads.
+- **Interstitial** (`BP_Interstitial_Android`) after a successful export, at most once every 3 minutes.
+- **Rewarded** (`BP_Rewarded_Android`): watching a video unlocks the 100 subject ("Pro") looks for 24 hours. Signature looks and imported `.cube` LUTs are always free. If no ad is available, Pro looks are unlocked anyway.
+
+Debug builds use Unity test ads automatically. You can change the IDs and rules in `app/src/main/java/com/example/photoeditor3dlut/ads/AdsManager.kt` (`AdConfig`). Setting `LOCK_PRO_LOOKS = false` makes every look free.
 
 ## How the pipeline works
 

@@ -2,6 +2,7 @@ package com.example.photoeditor3dlut
 
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -38,6 +39,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -87,7 +90,20 @@ import com.example.photoeditor3dlut.ui.studio.GlowProgressBar
 import com.example.photoeditor3dlut.ui.studio.GradientTitle
 import com.example.photoeditor3dlut.ui.studio.HistogramView
 import com.example.photoeditor3dlut.ui.studio.HoldOrb
+import androidx.compose.ui.platform.LocalContext
+import com.example.photoeditor3dlut.ads.AdConfig
+import com.example.photoeditor3dlut.ads.ProUnlockDialog
+import com.example.photoeditor3dlut.ads.UnityBanner
+import com.example.photoeditor3dlut.ads.findActivity
+import com.example.photoeditor3dlut.data.PhotoRepository
+import com.example.photoeditor3dlut.filter.LookCategories
+import com.example.photoeditor3dlut.filter.Lut3D
+import com.example.photoeditor3dlut.ui.studio.ExplorerImage
+import com.example.photoeditor3dlut.ui.studio.ExportPanel
 import com.example.photoeditor3dlut.ui.studio.ImageExplorer
+import com.example.photoeditor3dlut.ui.studio.StudioTextField
+import com.example.photoeditor3dlut.ui.studio.cleanFileNameInput
+import com.example.photoeditor3dlut.ui.studio.sanitizeFileName
 import com.example.photoeditor3dlut.ui.studio.SmallPill
 import com.example.photoeditor3dlut.ui.studio.IconOrb
 import com.example.photoeditor3dlut.ui.studio.SegmentedTabs
@@ -127,6 +143,25 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     // Built-in explorer: null = closed, 0 = open one photo, 1 = select many (batch)
     var explorerMode by rememberSaveable { mutableStateOf<Int?>(null) }
     var lastExplorerMode by rememberSaveable { mutableIntStateOf(0) }
+    // Export screen: null = closed, 0 = single photo, 1 = batch
+    var exportMode by rememberSaveable { mutableStateOf<Int?>(null) }
+    var lastExportMode by rememberSaveable { mutableIntStateOf(0) }
+    // Ads: Pro-look unlock prompt (rewarded) and interstitial after exports
+    val activity = LocalContext.current.findActivity()
+    var proPrompt by remember { mutableStateOf<Lut3D?>(null) }
+    var showProDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        viewModel.exportFinished.collect {
+            delay(700) // let the "Exported" toast appear first
+            activity?.let { viewModel.ads.maybeShowInterstitial(it) }
+        }
+    }
+    val isLocked: (Lut3D) -> Boolean = { lut ->
+        AdConfig.LOCK_PRO_LOOKS &&
+            lut.category != LookCategories.SIGNATURE &&
+            lut.category != LookCategories.CUSTOM &&
+            !viewModel.ads.isProUnlocked
+    }
 
     val singlePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -159,6 +194,17 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     val loadThumb: suspend (com.example.photoeditor3dlut.ui.studio.ExplorerImage, Int) -> ImageBitmap? =
         { img, px -> viewModel.libraryThumbnail(img, px) }
     BackHandler(enabled = explorerMode != null) { explorerMode = null }
+    BackHandler(enabled = exportMode != null) { exportMode = null }
+    BackHandler(enabled = showProDialog) { showProDialog = false }
+    val openExport = { multi: Boolean ->
+        val m = if (multi) 1 else 0
+        exportMode = m
+        lastExportMode = m
+        if (!multi && state.exportOptions.name.isBlank()) {
+            viewModel.setExportOptions(state.exportOptions.copy(name = viewModel.defaultExportName()))
+        }
+        if (viewModel.library.hasAccess() && state.libraryImages.isEmpty()) viewModel.refreshLibrary()
+    }
 
     val previewImage = remember(state.singlePreview) { state.singlePreview?.asImageBitmap() }
     val originalImage = remember(state.singleOriginal) { state.singleOriginal?.asImageBitmap() }
@@ -246,8 +292,13 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                     onSelectPreset = { viewModel.selectPreset(it) },
                     adjustments = state.adjustments,
                     onUpdate = { viewModel.updateAdjustments(it) },
-                    contentHeight = 196.dp,
-                    onImportCube = { cubePicker.launch(arrayOf("*/*")) }
+                    contentHeight = 214.dp,
+                    onImportCube = { cubePicker.launch(arrayOf("*/*")) },
+                    isLocked = isLocked,
+                    onLockedSelect = {
+                        proPrompt = it
+                        showProDialog = true
+                    }
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -264,7 +315,7 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                             icon = Icons.Rounded.IosShare,
                             enabled = state.singleUri != null,
                             loading = state.isSavingSingle,
-                            onClick = { viewModel.saveSinglePhoto() },
+                            onClick = { openExport(false) },
                             modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -281,13 +332,14 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                             icon = Icons.Rounded.IosShare,
                             enabled = state.bulkUris.isNotEmpty(),
                             loading = state.isProcessingBulk,
-                            onClick = { viewModel.runBulkExport() },
+                            onClick = { openExport(true) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
+            UnityBanner(Modifier.padding(bottom = 4.dp))
         }
 
         // -------------------------------------------------------------------- Explorer overlay
@@ -358,6 +410,78 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                 )
             }
         }
+
+        // -------------------------------------------------------------------- Export overlay
+        AnimatedVisibility(
+            visible = exportMode != null,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut() + slideOutVertically { it / 6 }
+        ) {
+            val multi = (exportMode ?: lastExportMode) == 1
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xF206060B), Color(0xFA030306))))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+            ) {
+                ExportPanel(
+                    title = if (multi) "Export batch" else "Export photo",
+                    subtitle = if (multi) "${state.bulkUris.size} photos · ${state.selectedPreset.name}"
+                    else "Look: ${state.selectedPreset.name}",
+                    options = state.exportOptions,
+                    onOptionsChange = { viewModel.setExportOptions(it) },
+                    nameLabel = if (multi) "Name prefix" else "File name",
+                    namePlaceholder = if (multi) "Optional, e.g. trip_" else "LUTStudio_photo",
+                    destinationLabel = "Album",
+                    preview = if (multi) bulkImages.firstOrNull() else previewImage,
+                    exporting = if (multi) state.isProcessingBulk else state.isSavingSingle,
+                    exportEnabled = if (multi) state.bulkUris.isNotEmpty() && !state.isProcessingBulk else state.singleUri != null,
+                    exportText = if (multi) "Export ${state.bulkUris.size} photos" else "Export photo",
+                    onExport = {
+                        if (multi) {
+                            exportMode = null
+                            viewModel.runBulkExport()
+                        } else {
+                            viewModel.saveSinglePhoto { ok -> if (ok) exportMode = null }
+                        }
+                    },
+                    onClose = { exportMode = null }
+                ) {
+                    AlbumPicker(
+                        selected = state.exportAlbum,
+                        libraryImages = state.libraryImages,
+                        onSelect = { viewModel.setExportAlbum(it) }
+                    )
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------- Pro looks (rewarded)
+        ProUnlockDialog(
+            visible = showProDialog,
+            lookName = proPrompt?.name,
+            adReady = viewModel.ads.rewardedReady,
+            onWatch = {
+                showProDialog = false
+                val act = activity
+                if (act != null) {
+                    viewModel.ads.showRewarded(act) { unlocked, watched ->
+                        if (unlocked) {
+                            proPrompt?.let { viewModel.selectPreset(it) }
+                            viewModel.showMessage(
+                                if (watched) "Thanks! Pro looks unlocked for 24 hours" else "Pro looks unlocked for 24 hours"
+                            )
+                        } else {
+                            viewModel.showMessage("Watch the full video to unlock Pro looks")
+                        }
+                    }
+                }
+            },
+            onDismiss = { showProDialog = false }
+        )
 
         StatusToast(
             message = toast,
@@ -509,4 +633,76 @@ private fun BatchStage(
             }
         }
     }
+}
+
+
+/** Album destination for exports (MediaStore relative path). */
+@Composable
+private fun AlbumPicker(
+    selected: String,
+    libraryImages: List<ExplorerImage>,
+    onSelect: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        Text("Photos are saved to your Pictures folder", color = Studio.TextSecondary, fontSize = 13.sp)
+        return
+    }
+    val albums = remember(libraryImages, selected) {
+        val map = LinkedHashMap<String, String>()
+        map[PhotoRepository.DEFAULT_ALBUM] = "LUT Studio"
+        map["${PhotoRepository.DEFAULT_ALBUM}/Batch"] = "LUT Studio · Batch"
+        val sel = selected.trim('/')
+        if (sel !in map) map[sel] = sel.substringAfterLast('/')
+        libraryImages.asSequence()
+            .map { it.folderPath.trim('/') to it.folderName }
+            .filter { (path, _) -> path.startsWith("Pictures") || path.startsWith("DCIM") }
+            .distinctBy { it.first }
+            .take(40)
+            .forEach { (path, name) -> if (path !in map) map[path] = name }
+        map.toList()
+    }
+    var newAlbum by remember { mutableStateOf("") }
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(albums, key = { it.first }) { (path, label) ->
+            SelectPill(label, path == selected.trim('/')) { onSelect(path) }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        StudioTextField(
+            value = newAlbum,
+            onValueChange = { newAlbum = cleanFileNameInput(it) },
+            placeholder = "New album name",
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(10.dp))
+        SmallPill("Create", {
+            if (newAlbum.isNotBlank()) {
+                onSelect("Pictures/" + sanitizeFileName(newAlbum, "LUT Studio"))
+                newAlbum = ""
+            }
+        })
+    }
+    Spacer(Modifier.height(8.dp))
+    Text("Saves to ${selected.trim('/')}/", color = Studio.TextMuted, fontSize = 12.sp)
+}
+
+@Composable
+private fun SelectPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Text(
+        text,
+        color = if (selected) Color.White else Studio.TextSecondary,
+        fontSize = 13.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .neonGlow(Studio.Violet, 10.dp, 14.dp, if (selected) 0.8f else 0f)
+            .clip(shape)
+            .background(if (selected) Studio.AccentBrush else Studio.GlassFill)
+            .border(1.dp, Studio.GlassStroke, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+    )
 }

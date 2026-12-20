@@ -1,33 +1,31 @@
 package com.example.photoeditor3dlut.desktop
 
 /**
- * Represents a 3D Lookup Table (LUT) for color grading.
+ * A 3D Lookup Table (LUT) for color grading.
  *
  * @property id Unique identifier for the preset.
  * @property name Display name shown in the UI.
  * @property size Cube dimension (e.g., 17 means 17x17x17 entries).
+ * @property category Photography subject the look belongs to (used for filtering in the UI).
  * @property table Flattened RGB float values of length size * size * size * 3,
  *                 indexed by (r + g * size + b * size * size) * 3.
+ *                 Generated lazily the first time the look is used.
  */
-data class Lut3D(
+class Lut3D(
     val id: String,
     val name: String,
     val size: Int,
-    val table: FloatArray
+    val category: String,
+    tableFactory: () -> FloatArray
 ) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is Lut3D) return false
-        return id == other.id && name == other.name && size == other.size && table.contentEquals(other.table)
-    }
+    constructor(id: String, name: String, size: Int, table: FloatArray, category: String = "Custom") :
+        this(id, name, size, category, { table })
 
-    override fun hashCode(): Int {
-        var result = id.hashCode()
-        result = 31 * result + name.hashCode()
-        result = 31 * result + size
-        result = 31 * result + table.contentHashCode()
-        return result
-    }
+    val table: FloatArray by lazy(tableFactory)
+
+    override fun equals(other: Any?): Boolean = this === other || (other is Lut3D && id == other.id)
+    override fun hashCode(): Int = id.hashCode()
+    override fun toString(): String = "Lut3D($id, $name, ${size}³, $category)"
 }
 
 /**

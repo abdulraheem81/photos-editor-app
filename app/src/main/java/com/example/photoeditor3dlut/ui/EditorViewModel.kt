@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.graphics.ImageBitmap
+import com.example.photoeditor3dlut.ads.AdsManager
 import com.example.photoeditor3dlut.data.BulkResult
 import com.example.photoeditor3dlut.data.MediaLibrary
 import com.example.photoeditor3dlut.data.PhotoRepository
@@ -16,11 +17,19 @@ import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.filter.Lut3DPresets
 import com.example.photoeditor3dlut.filter.Lut3DProcessor
 import com.example.photoeditor3dlut.ui.studio.ExplorerImage
+import com.example.photoeditor3dlut.ui.studio.ExportOptions
+import com.example.photoeditor3dlut.ui.studio.sanitizeFileName
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -53,12 +62,20 @@ data class EditorUiState(
     val libraryImages: List<ExplorerImage> = emptyList(),
     val libraryLoading: Boolean = false,
     val libraryAccess: Boolean = false,
-    val libraryPartial: Boolean = false
+    val libraryPartial: Boolean = false,
+    // Export
+    val exportOptions: ExportOptions = ExportOptions(),
+    val exportAlbum: String = PhotoRepository.DEFAULT_ALBUM
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PhotoRepository(application.applicationContext)
     val library = MediaLibrary(application.applicationContext)
+    val ads = AdsManager(application)
+
+    /** Emits after every successful export (the UI shows an interstitial, rate-limited). */
+    private val _exportFinished = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val exportFinished: SharedFlow<Unit> = _exportFinished.asSharedFlow()
     private var libraryJob: Job? = null
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -73,6 +90,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var thumbJob: Job? = null
 
     init {
+        ads.initialize()
         // Preview every look on a synthetic sunset until the user opens a photo.
         val w = 168
         val h = 120
@@ -150,6 +168,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         renderAll()
     }
 
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(singleMessage = message, bulkMessage = message) }
+    }
+
     fun clearMessages() {
         _uiState.update { it.copy(singleMessage = null, bulkMessage = null) }
     }
@@ -200,30 +222,42 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveSinglePhoto() {
+    fun setExportOptions(options: ExportOptions) {
+        _uiState.update { it.copy(exportOptions = options) }
+    }
+
+    fun setExportAlbum(album: String) {
+        _uiState.update { it.copy(exportAlbum = album) }
+    }
+
+    /** Suggested file name for a single export, e.g. LUTStudio_20261220_153012. */
+    fun defaultExportName(): String =
+        "LUTStudio_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+    fun saveSinglePhoto(onDone: (Boolean) -> Unit = {}) {
         val uri = _uiState.value.singleUri ?: return
         val state = _uiState.value
+        val options = state.exportOptions
+        val name = sanitizeFileName(options.name, defaultExportName())
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingSingle = true, singleMessage = null) }
             val result = runCatching {
-                val full = repository.loadBitmap(uri)
-                val edited = withContext(Dispatchers.Default) {
-                    Lut3DProcessor.apply(full, state.selectedPreset, state.adjustments)
-                }
-                if (edited !== full) full.recycle()
-                repository.saveBitmap(edited, "edit_${System.currentTimeMillis()}")
+                val edited = repository.renderForExport(uri, state.selectedPreset, state.adjustments, options)
+                repository.saveBitmap(edited, name, state.exportAlbum, options.format, options.quality)
                 edited.recycle()
             }
             _uiState.update {
                 it.copy(
                     isSavingSingle = false,
                     singleMessage = if (result.isSuccess) {
-                        "Exported in full resolution to Pictures/PhotoEditor3DLut"
+                        "Exported $name.${options.format.extension} to ${state.exportAlbum.trim('/')}"
                     } else {
-                        "Save failed: ${result.exceptionOrNull()?.message}"
+                        "Export failed: ${result.exceptionOrNull()?.message}"
                     }
                 )
             }
+            if (result.isSuccess) _exportFinished.tryEmit(Unit)
+            onDone(result.isSuccess)
         }
     }
 
@@ -245,18 +279,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val results = repository.processBulk(
                 uris = state.bulkUris,
                 lut = state.selectedPreset,
-                adjustments = state.adjustments
+                adjustments = state.adjustments,
+                options = state.exportOptions.copy(name = state.exportOptions.name.trim()),
+                album = state.exportAlbum
             ) { completed, total ->
                 _uiState.update { it.copy(bulkCompleted = completed, bulkTotal = total) }
             }
 
             val successCount = results.count { it.savedUri != null }
+            if (successCount > 0) _exportFinished.tryEmit(Unit)
             val failCount = results.size - successCount
             _uiState.update {
                 it.copy(
                     isProcessingBulk = false,
                     bulkResults = results,
-                    bulkMessage = "Done: $successCount saved to Pictures/PhotoEditor3DLut/Batch" +
+                    bulkMessage = "Done: $successCount saved to ${state.exportAlbum.trim('/')}" +
                         if (failCount > 0) " ($failCount failed)" else ""
                 )
             }

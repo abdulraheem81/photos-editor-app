@@ -46,6 +46,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -712,7 +714,8 @@ fun PresetCard(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 76.dp
+    size: Dp = 76.dp,
+    locked: Boolean = false
 ) {
     val scale by animateFloatAsState(if (selected) 1.06f else 1f, spring(dampingRatio = 0.6f), label = "card")
     val angle by rememberInfiniteTransition(label = "orbit").animateFloat(
@@ -790,6 +793,20 @@ fun PresetCard(
                         )
                     )
             )
+            if (locked) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .border(1.dp, Studio.Amber.copy(alpha = 0.8f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Lock, "Pro look", tint = Studio.Amber, modifier = Modifier.size(11.dp))
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(

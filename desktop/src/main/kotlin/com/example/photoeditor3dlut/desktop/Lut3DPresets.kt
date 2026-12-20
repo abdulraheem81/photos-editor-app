@@ -4,7 +4,12 @@ import java.io.InputStream
 import kotlin.math.pow
 
 /**
- * Built-in 3D LUT presets (generated 33x33x33 cubes) and .cube file parser.
+ * Built-in 3D LUT presets and .cube file parser.
+ *
+ * - 15 signature looks (33³ cubes)
+ * - 100 subject looks from [LookLibrary] (17³ cubes), grouped by photography subject
+ *
+ * Cube tables are generated lazily, the first time a look is shown or used.
  */
 object Lut3DPresets {
     private const val DEFAULT_SIZE = 33
@@ -17,7 +22,9 @@ object Lut3DPresets {
     private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
     private fun c(v: Float) = v.coerceIn(0f, 1f)
 
-    val allPresets: List<Lut3D> by lazy {
+    val allPresets: List<Lut3D> by lazy { signature + LookLibrary.all }
+
+    val signature: List<Lut3D> by lazy {
         listOf(
             createLut("original", "Original") { r, g, b -> Triple(r, g, b) },
             createLut("teal_orange", "Teal & Orange") { r, g, b ->
@@ -141,12 +148,17 @@ object Lut3DPresets {
         )
     }
 
-    private inline fun createLut(
+    private fun createLut(
         id: String,
         name: String,
         size: Int = DEFAULT_SIZE,
         transform: (r: Float, g: Float, b: Float) -> Triple<Float, Float, Float>
-    ): Lut3D {
+    ): Lut3D = Lut3D(id, name, size, LookCategories.SIGNATURE) { buildTable(size, transform) }
+
+    private fun buildTable(
+        size: Int,
+        transform: (r: Float, g: Float, b: Float) -> Triple<Float, Float, Float>
+    ): FloatArray {
         val table = FloatArray(size * size * size * 3)
         val maxIdx = (size - 1).toFloat()
         var idx = 0
@@ -163,7 +175,7 @@ object Lut3DPresets {
                 }
             }
         }
-        return Lut3D(id = id, name = name, size = size, table = table)
+        return table
     }
 
     /**
@@ -197,6 +209,6 @@ object Lut3DPresets {
         require(size > 1 && values.size == size * size * size * 3) {
             "Invalid .cube 3D LUT file (size=$size, values=${values.size})"
         }
-        return Lut3D(id = id, name = title ?: name, size = size, table = values.toFloatArray())
+        return Lut3D(id = id, name = title ?: name, size = size, table = values.toFloatArray(), category = LookCategories.CUSTOM)
     }
 }

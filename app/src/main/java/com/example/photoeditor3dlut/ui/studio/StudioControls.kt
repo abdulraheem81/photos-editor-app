@@ -30,11 +30,18 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.photoeditor3dlut.filter.AdjustmentParams
+import com.example.photoeditor3dlut.filter.LookCategories
 import com.example.photoeditor3dlut.filter.Lut3D
 import kotlin.math.roundToInt
 
@@ -61,7 +68,9 @@ fun ToolDock(
     onUpdate: ((AdjustmentParams) -> AdjustmentParams) -> Unit,
     modifier: Modifier = Modifier,
     contentHeight: Dp? = 200.dp,
-    onImportCube: (() -> Unit)? = null
+    onImportCube: (() -> Unit)? = null,
+    isLocked: (Lut3D) -> Boolean = { false },
+    onLockedSelect: (Lut3D) -> Unit = {}
 ) {
     Column(modifier.fillMaxWidth()) {
         SegmentedTabs(
@@ -81,7 +90,7 @@ fun ToolDock(
             label = "toolContent"
         ) { cat ->
             when (cat) {
-                ToolCategory.LOOKS -> LooksControls(presets, selectedPresetId, presetThumbs, onSelectPreset, adjustments, onUpdate, onImportCube)
+                ToolCategory.LOOKS -> LooksControls(presets, selectedPresetId, presetThumbs, onSelectPreset, adjustments, onUpdate, onImportCube, isLocked, onLockedSelect)
                 else -> Column(
                     Modifier
                         .fillMaxWidth()
@@ -103,37 +112,63 @@ private fun LooksControls(
     onSelectPreset: (Lut3D) -> Unit,
     adjustments: AdjustmentParams,
     onUpdate: ((AdjustmentParams) -> AdjustmentParams) -> Unit,
-    onImportCube: (() -> Unit)?
+    onImportCube: (() -> Unit)?,
+    isLocked: (Lut3D) -> Boolean,
+    onLockedSelect: (Lut3D) -> Unit
 ) {
+    // Photography subject filter (null = all looks)
+    var category by remember { mutableStateOf<String?>(null) }
+    val categories = remember(presets) {
+        val present = presets.map { it.category }.distinct()
+        LookCategories.ordered.filter { it in present } + present.filter { it !in LookCategories.ordered }
+    }
+    val counts = remember(presets) { presets.groupingBy { it.category }.eachCount() }
+    val visible = remember(presets, category) {
+        if (category == null) presets else presets.filter { it.category == category }
+    }
+    // A newly imported .cube (or any look outside the filter) shows the full list again.
+    LaunchedEffect(selectedPresetId) {
+        val cat = category
+        if (cat != null && presets.firstOrNull { it.id == selectedPresetId }?.category != cat) category = null
+    }
+
     val listState = rememberLazyListState()
-    val selectedIndex = presets.indexOfFirst { it.id == selectedPresetId }
-    LaunchedEffect(selectedIndex) {
-        if (selectedIndex >= 0) listState.animateScrollToItem((selectedIndex - 1).coerceAtLeast(0))
+    val selectedIndex = visible.indexOfFirst { it.id == selectedPresetId }
+    LaunchedEffect(selectedIndex, category) {
+        listState.scrollToItem(if (selectedIndex >= 0) (selectedIndex - 1).coerceAtLeast(0) else 0)
     }
     Column(Modifier.fillMaxWidth()) {
-        SectionLabel(
-            "3D LUT looks · ${presets.size}",
-            trailing = if (onImportCube != null) {
-                { SmallPill("+ Import .cube", onImportCube) }
-            } else null
-        )
-        Spacer(Modifier.height(6.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp)
+        ) {
+            item(key = "__all") {
+                FilterPill("All · ${presets.size}", category == null) { category = null }
+            }
+            items(categories, key = { it }) { cat ->
+                FilterPill("$cat · ${counts[cat] ?: 0}", category == cat) { category = cat }
+            }
+            if (onImportCube != null) {
+                item(key = "__import") { SmallPill("+ Import .cube", onImportCube) }
+            }
+        }
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
         ) {
-            itemsIndexed(presets, key = { _, p -> p.id }) { _, preset ->
+            itemsIndexed(visible, key = { _, p -> p.id }) { _, preset ->
+                val locked = isLocked(preset)
                 PresetCard(
                     name = preset.name,
                     thumbnail = presetThumbs[preset.id],
                     selected = preset.id == selectedPresetId,
-                    onClick = { onSelectPreset(preset) },
-                    size = 66.dp
+                    onClick = { if (locked) onLockedSelect(preset) else onSelectPreset(preset) },
+                    size = 66.dp,
+                    locked = locked
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
         NeonSlider(
             label = "Look strength",
             value = adjustments.intensity,
@@ -143,6 +178,26 @@ private fun LooksControls(
             onValueChange = { v -> onUpdate { it.copy(intensity = v) } }
         )
     }
+}
+
+/** Small selectable pill used for category filters. */
+@Composable
+fun FilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Text(
+        text,
+        color = if (selected) Color.White else Studio.TextSecondary,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .neonGlow(Studio.Violet, 8.dp, 12.dp, if (selected) 0.7f else 0f)
+            .clip(shape)
+            .background(if (selected) Studio.AccentBrush else Studio.GlassFill)
+            .border(1.dp, Studio.GlassStroke, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    )
 }
 
 @Composable

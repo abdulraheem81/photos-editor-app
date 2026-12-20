@@ -61,7 +61,7 @@ class MediaLibrary(private val context: Context) {
         }
 
     suspend fun queryImages(): List<ExplorerImage> = withContext(Dispatchers.IO) {
-        val projection = arrayOf(
+        val baseProjection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.BUCKET_ID,
@@ -72,6 +72,9 @@ class MediaLibrary(private val context: Context) {
             MediaStore.Images.Media.WIDTH,
             MediaStore.Images.Media.HEIGHT
         )
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            baseProjection + MediaStore.Images.Media.RELATIVE_PATH
+        } else baseProjection
         val out = ArrayList<ExplorerImage>()
         context.contentResolver.query(
             collection,
@@ -89,6 +92,9 @@ class MediaLibrary(private val context: Context) {
             val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
             val widthCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
             val heightCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+            val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else -1
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
@@ -104,7 +110,8 @@ class MediaLibrary(private val context: Context) {
                         dateMillis = if (taken > 0) taken else added,
                         sizeBytes = if (c.isNull(sizeCol)) 0L else c.getLong(sizeCol),
                         width = if (c.isNull(widthCol)) 0 else c.getInt(widthCol),
-                        height = if (c.isNull(heightCol)) 0 else c.getInt(heightCol)
+                        height = if (c.isNull(heightCol)) 0 else c.getInt(heightCol),
+                        folderPath = if (pathCol >= 0 && !c.isNull(pathCol)) c.getString(pathCol) else ""
                     )
                 )
             }

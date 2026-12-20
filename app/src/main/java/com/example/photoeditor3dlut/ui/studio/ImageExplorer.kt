@@ -89,7 +89,9 @@ data class ExplorerImage(
     val dateMillis: Long,
     val sizeBytes: Long,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    /** Folder path (Android: MediaStore RELATIVE_PATH like "Pictures/Trips/", desktop: absolute path). */
+    val folderPath: String = ""
 )
 
 data class ExplorerFolder(

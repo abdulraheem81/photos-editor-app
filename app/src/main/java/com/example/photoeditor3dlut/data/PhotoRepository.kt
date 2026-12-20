@@ -12,6 +12,8 @@ import android.provider.MediaStore
 import com.example.photoeditor3dlut.filter.AdjustmentParams
 import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.filter.Lut3DProcessor
+import com.example.photoeditor3dlut.ui.studio.ExportFormat
+import com.example.photoeditor3dlut.ui.studio.ExportOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,6 +21,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.math.max
 
 data class BulkResult(
     val uri: Uri,
@@ -27,6 +30,11 @@ data class BulkResult(
 )
 
 class PhotoRepository(private val context: Context) {
+
+    companion object {
+        /** Default album for exports: Pictures/PhotoEditor3DLut */
+        val DEFAULT_ALBUM = "${Environment.DIRECTORY_PICTURES}/PhotoEditor3DLut"
+    }
 
     suspend fun loadBitmap(uri: Uri, maxDimension: Int? = null): Bitmap = withContext(Dispatchers.IO) {
         val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -54,16 +62,30 @@ class PhotoRepository(private val context: Context) {
         }
     }
 
+    /** Display name of a picked photo, without extension (used for batch file names). */
+    fun displayNameOf(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.substringBeforeLast('.') else null
+        }
+    }.getOrNull()
+
+    /**
+     * Saves into the media library.
+     * @param album MediaStore relative path such as "Pictures/PhotoEditor3DLut" or "DCIM/Camera".
+     */
     suspend fun saveBitmap(
         bitmap: Bitmap,
         displayName: String,
-        subFolder: String = "PhotoEditor3DLut"
+        album: String = DEFAULT_ALBUM,
+        format: ExportFormat = ExportFormat.JPEG,
+        quality: Int = 95
     ): Uri = withContext(Dispatchers.IO) {
+        val mime = if (format == ExportFormat.PNG) "image/png" else "image/jpeg"
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "$displayName.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DISPLAY_NAME, "$displayName.${format.extension}")
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$subFolder")
+                put(MediaStore.Images.Media.RELATIVE_PATH, album.trim('/'))
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -74,8 +96,9 @@ class PhotoRepository(private val context: Context) {
 
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
-                    error("Failed to compress JPEG")
+                val compress = if (format == ExportFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                if (!bitmap.compress(compress, quality.coerceIn(1, 100), out)) {
+                    error("Failed to encode ${format.label}")
                 }
             } ?: error("Failed to open output stream")
 
@@ -91,6 +114,23 @@ class PhotoRepository(private val context: Context) {
         }
     }
 
+    /** Loads [uri] in full resolution, downsizes to the export size and applies the look. */
+    suspend fun renderForExport(
+        uri: Uri,
+        lut: Lut3D,
+        adjustments: AdjustmentParams,
+        options: ExportOptions
+    ): Bitmap {
+        val full = loadBitmap(uri)
+        val maxDim = options.size.maxDimension
+        val sized = if (maxDim != null && max(full.width, full.height) > maxDim) {
+            Lut3DProcessor.createThumbnail(full, maxDim).also { if (it !== full) full.recycle() }
+        } else full
+        val edited = withContext(Dispatchers.Default) { Lut3DProcessor.apply(sized, lut, adjustments) }
+        if (edited !== sized) sized.recycle()
+        return edited
+    }
+
     /**
      * Processes many photos in parallel (bounded to 3 concurrent decodes/exports to avoid OOM).
      */
@@ -98,6 +138,8 @@ class PhotoRepository(private val context: Context) {
         uris: List<Uri>,
         lut: Lut3D,
         adjustments: AdjustmentParams,
+        options: ExportOptions = ExportOptions(),
+        album: String = "$DEFAULT_ALBUM/Batch",
         onItemCompleted: (completedCount: Int, total: Int) -> Unit
     ): List<BulkResult> = coroutineScope {
         val semaphore = Semaphore(3)
@@ -109,13 +151,14 @@ class PhotoRepository(private val context: Context) {
             async(Dispatchers.Default) {
                 semaphore.withPermit {
                     val result = try {
-                        val src = loadBitmap(uri)
-                        val edited = Lut3DProcessor.apply(src, lut, adjustments)
-                        if (edited !== src) src.recycle()
+                        val edited = renderForExport(uri, lut, adjustments, options)
+                        val original = displayNameOf(uri) ?: "photo_${timestamp}_${index + 1}"
                         val savedUri = saveBitmap(
                             bitmap = edited,
-                            displayName = "batch_${timestamp}_${index + 1}",
-                            subFolder = "PhotoEditor3DLut/Batch"
+                            displayName = options.name + original,
+                            album = album,
+                            format = options.format,
+                            quality = options.quality
                         )
                         edited.recycle()
                         BulkResult(uri = uri, savedUri = savedUri)

@@ -16,7 +16,16 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.photoeditor3dlut.desktop.studio.ExplorerImage
+import com.example.photoeditor3dlut.desktop.studio.ExportFormat
+import com.example.photoeditor3dlut.desktop.studio.ExportOptions
+import com.example.photoeditor3dlut.desktop.studio.ExportPanel
+import com.example.photoeditor3dlut.desktop.studio.FolderBrowser
 import com.example.photoeditor3dlut.desktop.studio.ImageExplorer
+import com.example.photoeditor3dlut.desktop.studio.cleanFileNameInput
+import com.example.photoeditor3dlut.desktop.studio.sanitizeFileName
+import javax.imageio.IIOImage
+import javax.imageio.ImageWriteParam
+import kotlin.math.max
 import com.example.photoeditor3dlut.desktop.studio.SmallPill
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -171,6 +180,14 @@ fun DesktopPhotoEditorApp() {
     var libraryImages by remember { mutableStateOf<List<ExplorerImage>>(emptyList()) }
     var libraryLoading by remember { mutableStateOf(false) }
 
+    // Export screen: null = closed, 0 = single photo, 1 = batch
+    var exportMode by remember { mutableStateOf<Int?>(null) }
+    var lastExportMode by remember { mutableIntStateOf(0) }
+    var exportOptions by remember { mutableStateOf(ExportOptions()) }
+    var exportDir by remember {
+        mutableStateOf(File(System.getProperty("user.home"), "Pictures").takeIf { it.isDirectory } ?: File(System.getProperty("user.home")))
+    }
+
     fun refreshPreview() {
         val base = singleBase ?: return
         val preset = selectedPreset
@@ -274,24 +291,32 @@ fun DesktopPhotoEditorApp() {
 
     fun saveSingle() {
         val file = singleFile ?: return
-        val chooser = JFileChooser().apply {
-            selectedFile = File(file.parentFile, "edited_${file.nameWithoutExtension}.png")
-            fileFilter = FileNameExtensionFilter("PNG or JPEG", "png", "jpg", "jpeg")
-        }
-        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val outFile = chooser.selectedFile
+        exportDir = file.parentFile ?: exportDir
+        exportOptions = exportOptions.copy(name = "edited_${file.nameWithoutExtension}")
+        exportMode = 0
+        lastExportMode = 0
+    }
+
+    fun doExportSingle() {
+        val file = singleFile ?: return
+        val options = exportOptions
+        val dir = exportDir
         val preset = selectedPreset
         val adj = adjustments
         saving = true
         scope.launch(Dispatchers.Default) {
+            var outName = ""
             val result = runCatching {
                 val full = ImageIO.read(file) ?: error("Cannot read source image")
-                val edited = DesktopLut3DProcessor.apply(full, preset, adj)
-                writeImage(edited, outFile)
+                val edited = DesktopLut3DProcessor.apply(resizeForExport(full, options), preset, adj)
+                val out = reserveUniqueFile(dir, sanitizeFileName(options.name, "edited_${file.nameWithoutExtension}"), options.format.extension)
+                outName = out.name
+                writeImage(edited, out, options)
             }
             withContext(Dispatchers.Main) {
                 saving = false
-                statusMessage = if (result.isSuccess) "Exported full resolution → ${outFile.name}"
+                if (result.isSuccess) exportMode = null
+                statusMessage = if (result.isSuccess) "Exported $outName → ${dir.name}"
                 else "Export failed: ${result.exceptionOrNull()?.message}"
             }
         }
@@ -356,12 +381,21 @@ fun DesktopPhotoEditorApp() {
     }
 
     fun exportBulk() {
-        val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val outDir = chooser.selectedFile
+        val first = bulkFiles.firstOrNull() ?: return
+        exportDir = first.parentFile ?: exportDir
+        exportOptions = exportOptions.copy(name = "edited_")
+        exportMode = 1
+        lastExportMode = 1
+    }
+
+    fun doExportBulk() {
+        val outDir = exportDir
         val files = bulkFiles
         val preset = selectedPreset
         val adj = adjustments
+        val options = exportOptions
+        val prefix = cleanFileNameInput(options.name)
+        exportMode = null
         isProcessingBulk = true
         bulkCompleted = 0
         scope.launch(Dispatchers.Default) {
@@ -372,8 +406,13 @@ fun DesktopPhotoEditorApp() {
                     semaphore.withPermit {
                         runCatching {
                             val img = ImageIO.read(file) ?: error("unreadable")
-                            val edited = DesktopLut3DProcessor.apply(img, preset, adj)
-                            writeImage(edited, File(outDir, "edited_${file.nameWithoutExtension}.png"))
+                            val edited = DesktopLut3DProcessor.apply(resizeForExport(img, options), preset, adj)
+                            val out = reserveUniqueFile(
+                                outDir,
+                                sanitizeFileName(prefix + file.nameWithoutExtension, file.nameWithoutExtension),
+                                options.format.extension
+                            )
+                            writeImage(edited, out, options)
                         }.onFailure { failures.incrementAndGet() }
                         withContext(Dispatchers.Main) { bulkCompleted += 1 }
                     }
@@ -383,7 +422,7 @@ fun DesktopPhotoEditorApp() {
                 isProcessingBulk = false
                 val failed = failures.get()
                 statusMessage = "Batch complete: ${files.size - failed} saved to ${outDir.name}" +
-                    if (failed > 0) " ($failed failed)" else ""
+                    (if (failed > 0) " ($failed failed)" else "")
             }
         }
     }
@@ -667,6 +706,58 @@ fun DesktopPhotoEditorApp() {
             }
         }
 
+        AnimatedVisibility(
+            visible = exportMode != null,
+            enter = fadeIn() + slideInVertically { it / 8 },
+            exit = fadeOut() + slideOutVertically { it / 8 }
+        ) {
+            val multi = (exportMode ?: lastExportMode) == 1
+            val home = File(System.getProperty("user.home"))
+            val places = remember(singleFile, bulkFiles, multi) {
+                buildList {
+                    val source = if (multi) bulkFiles.firstOrNull()?.parentFile else singleFile?.parentFile
+                    if (source != null) add("Photo's folder" to source)
+                    add("Home" to home)
+                    listOf("Pictures", "Desktop", "Downloads", "Documents").forEach { n ->
+                        val d = File(home, n)
+                        if (d.isDirectory) add(n to d)
+                    }
+                }.distinctBy { it.second.absolutePath }
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xF206060B), Color(0xFA030306))))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                ExportPanel(
+                    title = if (multi) "Export batch" else "Export photo",
+                    subtitle = if (multi) "${bulkFiles.size} photos · ${selectedPreset.name}"
+                    else "${singleFile?.name ?: ""} · ${selectedPreset.name}",
+                    options = exportOptions,
+                    onOptionsChange = { exportOptions = it },
+                    nameLabel = if (multi) "Name prefix" else "File name",
+                    namePlaceholder = if (multi) "Optional, e.g. edited_" else "edited_photo",
+                    destinationLabel = "Save to folder",
+                    preview = if (multi) bulkImages.firstOrNull() else previewImage,
+                    exporting = if (multi) isProcessingBulk else saving,
+                    exportEnabled = if (multi) bulkFiles.isNotEmpty() && !isProcessingBulk else singleFile != null && !saving,
+                    exportText = if (multi) "Export ${bulkFiles.size} photos" else "Export photo",
+                    onExport = { if (multi) doExportBulk() else doExportSingle() },
+                    onClose = { exportMode = null },
+                    modifier = Modifier.widthIn(max = 760.dp)
+                ) {
+                    FolderBrowser(
+                        current = exportDir,
+                        onNavigate = { exportDir = it },
+                        places = places
+                    )
+                }
+            }
+        }
+
         StatusToast(
             message = statusMessage,
             modifier = Modifier
@@ -748,12 +839,41 @@ private fun BatchStage(
     }
 }
 
-private fun writeImage(image: BufferedImage, file: File) {
-    val ext = file.extension.lowercase()
-    if (ext == "jpg" || ext == "jpeg") {
-        ImageIO.write(DesktopLut3DProcessor.toRgb(image), "jpg", file)
+private fun resizeForExport(image: BufferedImage, options: ExportOptions): BufferedImage {
+    val maxDim = options.size.maxDimension ?: return image
+    return if (max(image.width, image.height) > maxDim) DesktopLut3DProcessor.scaleForPreview(image, maxDim) else image
+}
+
+/** Picks "<base>.<ext>", or "<base>_2.<ext>", "<base>_3.<ext>"… and reserves it so parallel exports never collide. */
+private val reserveLock = Any()
+
+private fun reserveUniqueFile(dir: File, base: String, ext: String): File = synchronized(reserveLock) {
+    dir.mkdirs()
+    var n = 1
+    var candidate = File(dir, "$base.$ext")
+    while (candidate.exists() || !candidate.createNewFile()) {
+        n++
+        candidate = File(dir, "${base}_$n.$ext")
+    }
+    candidate
+}
+
+private fun writeImage(image: BufferedImage, file: File, options: ExportOptions) {
+    if (options.format == ExportFormat.JPEG) {
+        val rgb = DesktopLut3DProcessor.toRgb(image)
+        val writer = ImageIO.getImageWritersByFormatName("jpg").next()
+        try {
+            val param = writer.defaultWriteParam
+            param.compressionMode = ImageWriteParam.MODE_EXPLICIT
+            param.compressionQuality = options.quality.coerceIn(1, 100) / 100f
+            ImageIO.createImageOutputStream(file).use { out ->
+                writer.output = out
+                writer.write(null, IIOImage(rgb, null, null), param)
+            }
+        } finally {
+            writer.dispose()
+        }
     } else {
-        val target = if (ext == "png") file else File(file.parentFile, file.name + ".png")
-        ImageIO.write(image, "png", target)
+        ImageIO.write(image, "png", file)
     }
 }
