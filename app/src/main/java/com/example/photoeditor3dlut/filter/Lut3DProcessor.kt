@@ -8,10 +8,14 @@ import kotlin.math.max
  */
 object Lut3DProcessor {
 
+    /**
+     * Color pipeline + geometry (flip, rotate, straighten and — unless [includeCrop] is false — crop).
+     */
     fun apply(
         source: Bitmap,
         lut: Lut3D,
         adjustments: AdjustmentParams = AdjustmentParams(),
+        includeCrop: Boolean = true,
         shouldContinue: () -> Boolean = { true }
     ): Bitmap {
         val width = source.width
@@ -19,7 +23,16 @@ object Lut3DProcessor {
         val pixels = IntArray(width * height)
         source.getPixels(pixels, 0, width, 0, 0, width, height)
         val out = ImageEngine.process(pixels, width, height, lut, adjustments, shouldContinue)
-        return fromPixels(out, width, height)
+        if (!adjustments.hasGeometry) return fromPixels(out, width, height)
+        val frame = ImageEngine.applyGeometry(out, width, height, adjustments, includeCrop)
+        return fromPixels(frame.pixels, frame.width, frame.height)
+    }
+
+    /** Geometry only (no color): used for the "before" image so it lines up with the edit. */
+    fun geometry(source: Bitmap, adjustments: AdjustmentParams, includeCrop: Boolean = true): Bitmap {
+        if (!adjustments.hasGeometry) return source
+        val frame = ImageEngine.applyGeometry(pixelsOf(source), source.width, source.height, adjustments, includeCrop)
+        return fromPixels(frame.pixels, frame.width, frame.height)
     }
 
     fun fromPixels(pixels: IntArray, width: Int, height: Int): Bitmap {

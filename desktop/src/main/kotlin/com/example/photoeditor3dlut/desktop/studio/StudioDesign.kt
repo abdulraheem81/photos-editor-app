@@ -55,6 +55,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import kotlin.math.abs
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -141,6 +148,9 @@ object Studio {
     val TintTrack: Brush = Brush.horizontalGradient(listOf(Color(0xFF22C55E), Color(0xFFE5E7EB), Color(0xFFD946EF)))
     val ExposureTrack: Brush = Brush.horizontalGradient(listOf(Color(0xFF111827), Color(0xFF9CA3AF), Color(0xFFFFFFFF)))
     val SaturationTrack: Brush = Brush.horizontalGradient(listOf(Color(0xFF9CA3AF), Color(0xFFF43F5E), Color(0xFFA855F7)))
+    val HueTrack: Brush = Brush.horizontalGradient(
+        listOf(Color(0xFFFF3B3B), Color(0xFFFFD43B), Color(0xFF3BFF6B), Color(0xFF3BE7FF), Color(0xFF3B5BFF), Color(0xFFE23BFF), Color(0xFFFF3B3B))
+    )
 }
 
 @Composable
@@ -824,6 +834,36 @@ fun PresetCard(
 //  Stage: before / after viewer with zoom & split compare
 // =====================================================================================
 
+/** Zoom & pan of the photo viewer, hoisted so it survives switching looks, tools, modes and photos. */
+@Stable
+class ViewerState(initialScale: Float = 1f, initialX: Float = 0f, initialY: Float = 0f) {
+    var scale by mutableFloatStateOf(initialScale)
+    var offset by mutableStateOf(Offset(initialX, initialY))
+
+    fun reset() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+
+    companion object {
+        val Saver: Saver<ViewerState, List<Float>> = Saver(
+            save = { listOf(it.scale, it.offset.x, it.offset.y) },
+            restore = { ViewerState(it[0], it[1], it[2]) }
+        )
+    }
+}
+
+@Composable
+fun rememberViewerState(): ViewerState = rememberSaveable(saver = ViewerState.Saver) { ViewerState() }
+
+/** Normalized crop rectangle (0..1) in the oriented photo frame. */
+@Immutable
+data class CropBox(val left: Float = 0f, val top: Float = 0f, val right: Float = 1f, val bottom: Float = 1f)
+
+/**
+ * The stage: shows the edited photo with zoom & pan ([state]), split before/after compare,
+ * hold-to-see-original, and an interactive crop frame when [cropMode] is on.
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun CompareViewer(
@@ -833,12 +873,16 @@ fun CompareViewer(
     compare: Boolean = false,
     showOriginal: Boolean = false,
     busy: Boolean = false,
-    resetKey: Any? = null,
+    @Suppress("UNUSED_PARAMETER") resetKey: Any? = null,
+    state: ViewerState = rememberViewerState(),
+    cropMode: Boolean = false,
+    crop: CropBox = CropBox(),
+    cropAspect: Float = 0f,
+    onCropChange: (CropBox) -> Unit = {},
     emptyContent: @Composable BoxScope.() -> Unit = {}
 ) {
-    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
-    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
     var split by remember { mutableFloatStateOf(0.5f) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val appear by animateFloatAsState(if (after != null) 1f else 0f, tween(700), label = "appear")
     val busyAlpha by animateFloatAsState(if (busy) 1f else 0f, tween(250), label = "busy")
     val sweep by rememberInfiniteTransition(label = "busySweep").animateFloat(
@@ -848,6 +892,7 @@ fun CompareViewer(
         label = "sweep"
     )
     val shape = RoundedCornerShape(28.dp)
+    val zoomEnabled = after != null && !compare && !cropMode
 
     Box(
         modifier
@@ -855,9 +900,9 @@ fun CompareViewer(
             .clip(shape)
             .background(Brush.radialGradient(listOf(Color(0xFF15152A), Color(0xFF07070D))))
             .border(1.dp, Studio.GlassStroke, shape)
+            .onSizeChanged { boxSize = it }
             .then(
-                if (after == null) Modifier
-                else if (compare) Modifier.pointerInput(compare) {
+                if (after != null && compare && !cropMode) Modifier.pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { pos -> split = (pos.x / size.width).coerceIn(0f, 1f) }
                     ) { change, _ ->
@@ -865,54 +910,60 @@ fun CompareViewer(
                         split = (change.position.x / size.width).coerceIn(0f, 1f)
                     }
                 } else Modifier
-                    .pointerInput(resetKey) {
+            )
+            .then(
+                if (zoomEnabled) Modifier
+                    .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 6f)
-                            offset = if (scale > 1.001f) offset + pan else Offset.Zero
+                            state.scale = (state.scale * zoom).coerceIn(1f, 6f)
+                            state.offset = if (state.scale > 1.001f) state.offset + pan else Offset.Zero
                         }
                     }
-                    .pointerInput(resetKey) {
+                    .pointerInput(Unit) {
                         detectTapGestures(onDoubleTap = {
-                            if (scale > 1.05f) {
-                                scale = 1f
-                                offset = Offset.Zero
+                            if (state.scale > 1.05f) {
+                                state.reset()
                             } else {
-                                scale = 2.5f
+                                state.scale = 2.5f
                             }
                         })
                     }
-            )
-            .pointerInput(resetKey) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Scroll) {
-                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                            if (dy != 0f) {
-                                scale = (scale * (if (dy > 0) 0.9f else 1.1f)).coerceIn(1f, 6f)
-                                if (scale <= 1.001f) offset = Offset.Zero
-                                event.changes.forEach { it.consume() }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Scroll) {
+                                    val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                    if (dy != 0f) {
+                                        state.scale = (state.scale * (if (dy > 0) 0.9f else 1.1f)).coerceIn(1f, 6f)
+                                        if (state.scale <= 1.001f) state.offset = Offset.Zero
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            },
+                else Modifier
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (after == null) {
             emptyContent()
         } else {
+            // In crop mode the whole frame is shown unzoomed so the crop handles line up;
+            // the zoom is kept and comes back when you leave the crop tool.
             val layer = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    val s = if (cropMode) 1f else state.scale
+                    scaleX = s
+                    scaleY = s
+                    translationX = if (cropMode) 0f else state.offset.x
+                    translationY = if (cropMode) 0f else state.offset.y
                     alpha = appear
                 }
             Image(after, contentDescription = "Edited photo", modifier = layer, contentScale = ContentScale.Fit)
-            if (before != null && (compare || showOriginal)) {
+            if (before != null && !cropMode && (compare || showOriginal)) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -924,7 +975,18 @@ fun CompareViewer(
                     Image(before, contentDescription = "Original photo", modifier = layer, contentScale = ContentScale.Fit)
                 }
             }
-            if (compare && !showOriginal) {
+            if (cropMode && boxSize.width > 0 && boxSize.height > 0) {
+                CropOverlay(
+                    imageWidth = after.width,
+                    imageHeight = after.height,
+                    boxSize = boxSize,
+                    crop = crop,
+                    aspect = cropAspect,
+                    onChange = onCropChange
+                )
+                GlassChip("DRAG CORNERS TO CROP", Modifier.align(Alignment.BottomStart).padding(14.dp), accent = true)
+            }
+            if (compare && !showOriginal && !cropMode) {
                 Canvas(Modifier.fillMaxSize()) {
                     val x = size.width * split
                     for (i in 3 downTo 1) {
@@ -955,13 +1017,13 @@ fun CompareViewer(
                 GlassChip("BEFORE", Modifier.align(Alignment.TopStart).padding(14.dp))
                 GlassChip("AFTER", Modifier.align(Alignment.TopEnd).padding(14.dp))
             }
-            if (showOriginal) {
+            if (showOriginal && !cropMode) {
                 GlassChip("ORIGINAL", Modifier.align(Alignment.TopCenter).padding(14.dp), accent = true)
             }
-            if (scale > 1.01f) {
+            if (state.scale > 1.01f && !cropMode) {
                 GlassChip(
-                    "${(kotlin.math.round(scale * 10f) / 10f)}×",
-                    Modifier.align(Alignment.BottomStart).padding(14.dp)
+                    "${(kotlin.math.round(state.scale * 10f) / 10f)}×",
+                    Modifier.align(Alignment.BottomCenter).padding(14.dp)
                 )
             }
         }
@@ -983,6 +1045,129 @@ fun CompareViewer(
                     alpha = busyAlpha
                 )
             }
+        }
+    }
+}
+
+/**
+ * Crop frame drawn over the fitted photo: dimmed outside, rule-of-thirds grid,
+ * corner handles (drag to resize, aspect kept when [aspect] > 0), edges (free mode) and drag-inside to move.
+ */
+@Composable
+private fun CropOverlay(
+    imageWidth: Int,
+    imageHeight: Int,
+    boxSize: IntSize,
+    crop: CropBox,
+    aspect: Float,
+    onChange: (CropBox) -> Unit
+) {
+    val current by rememberUpdatedState(crop)
+    val change by rememberUpdatedState(onChange)
+    val bw = boxSize.width.toFloat()
+    val bh = boxSize.height.toFloat()
+    val ia = imageWidth.toFloat() / imageHeight.coerceAtLeast(1)
+    val (fw, fh) = if (bw / bh > ia) (bh * ia) to bh else bw to (bw / ia)
+    val fx = (bw - fw) / 2f
+    val fy = (bh - fh) / 2f
+    // aspect in normalized units: (w * imgW) / (h * imgH) = aspect  →  h = w * ia / aspect
+    val normAspect = if (aspect > 0f) aspect / ia else 0f
+    val minSize = 0.08f
+
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(imageWidth, imageHeight, boxSize, aspect) {
+                val grab = 30.dp.toPx()
+                var mode = 0 // 0 move, 1..4 corners (TL, TR, BR, BL), 5..8 edges (L, T, R, B)
+                detectDragGestures(
+                    onDragStart = { p ->
+                        val c = current
+                        val l = fx + c.left * fw
+                        val t = fy + c.top * fh
+                        val r = fx + c.right * fw
+                        val b = fy + c.bottom * fh
+                        fun near(x: Float, y: Float) = abs(p.x - x) < grab && abs(p.y - y) < grab
+                        mode = when {
+                            near(l, t) -> 1
+                            near(r, t) -> 2
+                            near(r, b) -> 3
+                            near(l, b) -> 4
+                            normAspect == 0f && abs(p.x - l) < grab && p.y in t..b -> 5
+                            normAspect == 0f && abs(p.y - t) < grab && p.x in l..r -> 6
+                            normAspect == 0f && abs(p.x - r) < grab && p.y in t..b -> 7
+                            normAspect == 0f && abs(p.y - b) < grab && p.x in l..r -> 8
+                            else -> 0
+                        }
+                    }
+                ) { ch, drag ->
+                    ch.consume()
+                    val dx = drag.x / fw
+                    val dy = drag.y / fh
+                    var (l, t, r, b) = current
+                    when (mode) {
+                        0 -> {
+                            val w = r - l
+                            val h = b - t
+                            l = (l + dx).coerceIn(0f, 1f - w); r = l + w
+                            t = (t + dy).coerceIn(0f, 1f - h); b = t + h
+                        }
+                        5 -> l = (l + dx).coerceIn(0f, r - minSize)
+                        6 -> t = (t + dy).coerceIn(0f, b - minSize)
+                        7 -> r = (r + dx).coerceIn(l + minSize, 1f)
+                        8 -> b = (b + dy).coerceIn(t + minSize, 1f)
+                        else -> {
+                            val moveLeft = mode == 1 || mode == 4
+                            val moveTop = mode == 1 || mode == 2
+                            if (moveLeft) l = (l + dx).coerceIn(0f, r - minSize) else r = (r + dx).coerceIn(l + minSize, 1f)
+                            if (normAspect > 0f) {
+                                // keep the ratio: height follows width, anchored at the opposite corner
+                                var w = r - l
+                                var h = w / normAspect
+                                val maxH = if (moveTop) b else 1f - t
+                                if (h > maxH) {
+                                    h = maxH
+                                    w = h * normAspect
+                                    if (moveLeft) l = r - w else r = l + w
+                                }
+                                if (moveTop) t = b - h else b = t + h
+                            } else {
+                                if (moveTop) t = (t + dy).coerceIn(0f, b - minSize) else b = (b + dy).coerceIn(t + minSize, 1f)
+                            }
+                        }
+                    }
+                    change(CropBox(l, t, r, b))
+                }
+            }
+    ) {
+        val l = fx + crop.left * fw
+        val t = fy + crop.top * fh
+        val r = fx + crop.right * fw
+        val b = fy + crop.bottom * fh
+        val dim = Color.Black.copy(alpha = 0.6f)
+        // dim everything outside the crop
+        drawRect(dim, topLeft = Offset(fx, fy), size = Size(fw, t - fy))
+        drawRect(dim, topLeft = Offset(fx, b), size = Size(fw, fy + fh - b))
+        drawRect(dim, topLeft = Offset(fx, t), size = Size(l - fx, b - t))
+        drawRect(dim, topLeft = Offset(r, t), size = Size(fx + fw - r, b - t))
+        // rule of thirds
+        val grid = Color.White.copy(alpha = 0.35f)
+        for (i in 1..2) {
+            val gx = l + (r - l) * i / 3f
+            val gy = t + (b - t) * i / 3f
+            drawLine(grid, Offset(gx, t), Offset(gx, b), strokeWidth = 1.dp.toPx())
+            drawLine(grid, Offset(l, gy), Offset(r, gy), strokeWidth = 1.dp.toPx())
+        }
+        // frame with a soft glow
+        drawRect(Studio.Cyan.copy(alpha = 0.25f), topLeft = Offset(l, t), size = Size(r - l, b - t), style = Stroke(5.dp.toPx()))
+        drawRect(Color.White, topLeft = Offset(l, t), size = Size(r - l, b - t), style = Stroke(1.5.dp.toPx()))
+        // corner handles
+        val len = 20.dp.toPx()
+        val sw = 3.5.dp.toPx()
+        val corners = listOf(Offset(l, t) to Offset(1f, 1f), Offset(r, t) to Offset(-1f, 1f), Offset(r, b) to Offset(-1f, -1f), Offset(l, b) to Offset(1f, -1f))
+        for ((p, d) in corners) {
+            drawLine(Color.White, p, Offset(p.x + d.x * len, p.y), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(Color.White, p, Offset(p.x, p.y + d.y * len), strokeWidth = sw, cap = StrokeCap.Round)
         }
     }
 }
@@ -1161,4 +1346,4 @@ fun StatusToast(message: String?, modifier: Modifier = Modifier) {
 //  Adjustment catalogue shared by both screens
 // =====================================================================================
 
-enum class ToolCategory(val label: String) { LOOKS("Looks"), LIGHT("Light"), COLOR("Color"), EFFECTS("Effects"), LENS("Lens") }
+enum class ToolCategory(val label: String) { LOOKS("Looks"), CROP("Crop"), LIGHT("Light"), COLOR("Color"), EFFECTS("Effects"), LENS("Lens") }

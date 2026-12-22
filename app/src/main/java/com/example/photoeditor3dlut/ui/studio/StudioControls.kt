@@ -25,6 +25,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Camera
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.WbSunny
@@ -47,6 +55,7 @@ import kotlin.math.roundToInt
 
 val ToolTabs: List<TabItem> = listOf(
     TabItem(ToolCategory.LOOKS.label, Icons.Rounded.AutoAwesome),
+    TabItem(ToolCategory.CROP.label, Icons.Rounded.Crop),
     TabItem(ToolCategory.LIGHT.label, Icons.Rounded.WbSunny),
     TabItem(ToolCategory.COLOR.label, Icons.Rounded.Palette),
     TabItem(ToolCategory.EFFECTS.label, Icons.Rounded.Flare),
@@ -70,7 +79,8 @@ fun ToolDock(
     contentHeight: Dp? = 200.dp,
     onImportCube: (() -> Unit)? = null,
     isLocked: (Lut3D) -> Boolean = { false },
-    onLockedSelect: (Lut3D) -> Unit = {}
+    onLockedSelect: (Lut3D) -> Unit = {},
+    frameAspect: Float = 1f
 ) {
     Column(modifier.fillMaxWidth()) {
         SegmentedTabs(
@@ -97,7 +107,8 @@ fun ToolDock(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    SliderSet(cat, adjustments, onUpdate)
+                    if (cat == ToolCategory.CROP) CropControls(adjustments, onUpdate, frameAspect)
+                    else SliderSet(cat, adjustments, onUpdate)
                 }
             }
         }
@@ -234,6 +245,9 @@ private fun SliderSet(
             NeonSlider("Highlights", a.highlights, -1f..1f, { v -> onUpdate { it.copy(highlights = v) } }, defaultValue = 0f)
             NeonSlider("Shadows", a.shadows, -1f..1f, { v -> onUpdate { it.copy(shadows = v) } }, defaultValue = 0f)
             NeonSlider("Clarity", a.clarity, -1f..1f, { v -> onUpdate { it.copy(clarity = v) } }, defaultValue = 0f)
+            NeonSlider("Whites", a.whites, -1f..1f, { v -> onUpdate { it.copy(whites = v) } }, defaultValue = 0f)
+            NeonSlider("Blacks", a.blacks, -1f..1f, { v -> onUpdate { it.copy(blacks = v) } }, defaultValue = 0f)
+            NeonSlider("Dehaze", a.dehaze, -1f..1f, { v -> onUpdate { it.copy(dehaze = v) } }, defaultValue = 0f)
         }
         ToolCategory.COLOR -> {
             NeonSlider(
@@ -250,6 +264,16 @@ private fun SliderSet(
                 defaultValue = 0f, track = Studio.TintTrack
             )
             NeonSlider("Matte fade", a.fade, 0f..1f, { v -> onUpdate { it.copy(fade = v) } }, defaultValue = 0f)
+            NeonSlider(
+                "Shadow tone hue", a.splitShadowHue, 0f..360f, { v -> onUpdate { it.copy(splitShadowHue = v) } },
+                defaultValue = 210f, track = Studio.HueTrack, format = { "${it.roundToInt()}°" }
+            )
+            NeonSlider("Shadow tone", a.splitShadowAmount, 0f..1f, { v -> onUpdate { it.copy(splitShadowAmount = v) } }, defaultValue = 0f)
+            NeonSlider(
+                "Highlight tone hue", a.splitHighlightHue, 0f..360f, { v -> onUpdate { it.copy(splitHighlightHue = v) } },
+                defaultValue = 40f, track = Studio.HueTrack, format = { "${it.roundToInt()}°" }
+            )
+            NeonSlider("Highlight tone", a.splitHighlightAmount, 0f..1f, { v -> onUpdate { it.copy(splitHighlightAmount = v) } }, defaultValue = 0f)
         }
         ToolCategory.EFFECTS -> {
             NeonSlider("Bloom glow", a.bloom, 0f..1f, { v -> onUpdate { it.copy(bloom = v) } }, defaultValue = 0f)
@@ -260,7 +284,151 @@ private fun SliderSet(
         ToolCategory.LENS -> {
             NeonSlider("Vignette", a.vignette, -1f..1f, { v -> onUpdate { it.copy(vignette = v) } }, defaultValue = 0f)
             NeonSlider("Chromatic aberration", a.chromatic, 0f..1f, { v -> onUpdate { it.copy(chromatic = v) } }, defaultValue = 0f)
+            NeonSlider("Sharpen", a.sharpen, 0f..1f, { v -> onUpdate { it.copy(sharpen = v) } }, defaultValue = 0f)
         }
-        ToolCategory.LOOKS -> Unit
+        ToolCategory.LOOKS, ToolCategory.CROP -> Unit
+    }
+}
+
+
+// =====================================================================================
+//  Crop tool
+// =====================================================================================
+
+/** Aspect presets: 0 = free, -1 = the photo's own shape. */
+private val cropAspects: List<Pair<String, Float>> = listOf(
+    "Free" to 0f,
+    "Original" to -1f,
+    "1:1" to 1f,
+    "4:5" to 4f / 5f,
+    "2:3" to 2f / 3f,
+    "3:2" to 3f / 2f,
+    "16:9" to 16f / 9f,
+    "9:16" to 9f / 16f
+)
+
+/** Largest centered crop of [aspect] (pixel width/height) inside a frame of [frameAspect]. */
+fun centeredCrop(aspect: Float, frameAspect: Float): CropBox {
+    if (aspect <= 0f) return CropBox()
+    val n = aspect / frameAspect // normalized width / height
+    return if (n >= 1f) {
+        val h = 1f / n
+        CropBox(0f, (1f - h) / 2f, 1f, (1f + h) / 2f)
+    } else {
+        CropBox((1f - n) / 2f, 0f, (1f + n) / 2f, 1f)
+    }
+}
+
+@Composable
+private fun CropControls(
+    a: AdjustmentParams,
+    onUpdate: ((AdjustmentParams) -> AdjustmentParams) -> Unit,
+    frameAspect: Float
+) {
+    val selectedAspect = when {
+        a.cropAspect <= 0f -> 0f
+        kotlin.math.abs(a.cropAspect - frameAspect) < 0.001f -> -1f
+        else -> a.cropAspect
+    }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 2.dp)) {
+        items(cropAspects, key = { it.first }) { (label, value) ->
+            val isSelected = if (value == -1f) selectedAspect == -1f else kotlin.math.abs(selectedAspect - value) < 0.001f
+            FilterPill(label, isSelected) {
+                val ratio = if (value == -1f) frameAspect else value
+                val box = if (ratio > 0f) centeredCrop(ratio, frameAspect) else CropBox(a.cropLeft, a.cropTop, a.cropRight, a.cropBottom)
+                onUpdate {
+                    it.copy(cropAspect = ratio, cropLeft = box.left, cropTop = box.top, cropRight = box.right, cropBottom = box.bottom)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconOrb(Icons.Rounded.RotateRight, "Rotate 90°", {
+            onUpdate {
+                // the frame turns, so re-center the crop with the same ratio
+                val box = centeredCrop(it.cropAspect, 1f / frameAspect)
+                it.copy(rotation = (it.rotation + 1) % 4, cropLeft = box.left, cropTop = box.top, cropRight = box.right, cropBottom = box.bottom)
+            }
+        }, size = 42.dp)
+        IconOrb(Icons.Rounded.Flip, "Flip horizontal", { onUpdate { it.copy(flipH = !it.flipH) } }, active = a.flipH, size = 42.dp)
+        IconOrb(Icons.Rounded.SwapVert, "Flip vertical", { onUpdate { it.copy(flipV = !it.flipV) } }, active = a.flipV, size = 42.dp)
+        IconOrb(Icons.Rounded.CropFree, "Reset crop", {
+            onUpdate {
+                it.copy(
+                    flipH = false, flipV = false, rotation = 0, straighten = 0f,
+                    cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f, cropAspect = 0f
+                )
+            }
+        }, enabled = a.hasGeometry, size = 42.dp)
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "${((a.cropRight - a.cropLeft) * 100).roundToInt()}% × ${((a.cropBottom - a.cropTop) * 100).roundToInt()}%",
+            color = Studio.TextMuted,
+            fontSize = 11.sp
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    NeonSlider(
+        "Straighten", a.straighten, -45f..45f, { v -> onUpdate { it.copy(straighten = v) } },
+        defaultValue = 0f, format = { String.format("%+.1f°", it) }
+    )
+}
+
+// =====================================================================================
+//  Undo / redo
+// =====================================================================================
+
+/**
+ * Undo/redo history. Rapid changes (a slider drag) within [mergeWindowMs] become one step.
+ * [canUndo] / [canRedo] are Compose state, so buttons update by themselves.
+ */
+class EditHistory<T>(private val limit: Int = 80, private val mergeWindowMs: Long = 700L) {
+    private val undoStack = ArrayDeque<T>()
+    private val redoStack = ArrayDeque<T>()
+    private var lastRecordAt = 0L
+
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+
+    /** Call with the state *before* a change. */
+    fun record(before: T, merge: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (!merge || now - lastRecordAt > mergeWindowMs || undoStack.isEmpty()) {
+            undoStack.addLast(before)
+            if (undoStack.size > limit) undoStack.removeFirst()
+        }
+        lastRecordAt = now
+        redoStack.clear()
+        sync()
+    }
+
+    fun undo(current: T): T? {
+        val previous = undoStack.removeLastOrNull() ?: return null
+        redoStack.addLast(current)
+        lastRecordAt = 0L
+        sync()
+        return previous
+    }
+
+    fun redo(current: T): T? {
+        val next = redoStack.removeLastOrNull() ?: return null
+        undoStack.addLast(current)
+        lastRecordAt = 0L
+        sync()
+        return next
+    }
+
+    fun clear() {
+        undoStack.clear()
+        redoStack.clear()
+        sync()
+    }
+
+    private fun sync() {
+        canUndo = undoStack.isNotEmpty()
+        canRedo = redoStack.isNotEmpty()
     }
 }

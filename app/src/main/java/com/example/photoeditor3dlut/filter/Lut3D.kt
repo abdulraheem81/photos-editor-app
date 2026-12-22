@@ -56,7 +56,44 @@ data class AdjustmentParams(
     // Lens & film
     val vignette: Float = 0.0f,       // -1..1  negative = white vignette
     val chromatic: Float = 0.0f,      // 0..1   chromatic aberration
-    val grain: Float = 0.0f           // 0..1   film grain
+    val grain: Float = 0.0f,          // 0..1   film grain
+    // Extra tone & detail
+    val whites: Float = 0.0f,         // -1..1  white point
+    val blacks: Float = 0.0f,         // -1..1  black point
+    val dehaze: Float = 0.0f,         // -1..1  remove / add atmospheric haze
+    val sharpen: Float = 0.0f,        // 0..1   fine detail sharpening
+    // Split toning
+    val splitShadowHue: Float = 210f,     // 0..360
+    val splitShadowAmount: Float = 0f,    // 0..1
+    val splitHighlightHue: Float = 40f,   // 0..360
+    val splitHighlightAmount: Float = 0f, // 0..1
+    // Geometry (applied after color, in this order: flip → rotate 90° steps → straighten → crop)
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val rotation: Int = 0,            // quarter turns clockwise, 0..3
+    val straighten: Float = 0f,       // -45..45 degrees, auto-zooms to avoid empty corners
+    val cropLeft: Float = 0f,         // crop rectangle, normalized 0..1 in the oriented frame
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val cropAspect: Float = 0f        // 0 = free, otherwise width/height kept exactly for every photo
 ) {
     val isDefault: Boolean get() = this == AdjustmentParams()
+
+    /** True when any crop, rotation, flip or straighten is set. */
+    val hasGeometry: Boolean
+        get() = flipH || flipV || rotation % 4 != 0 || straighten != 0f ||
+            cropLeft > 0f || cropTop > 0f || cropRight < 1f || cropBottom < 1f || cropAspect > 0f
+
+    /** Color settings only (geometry reset): handy for crop-free previews such as look thumbnails. */
+    fun withoutGeometry(): AdjustmentParams = copy(
+        flipH = false, flipV = false, rotation = 0, straighten = 0f,
+        cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f, cropAspect = 0f
+    )
+
+    /** Same geometry, everything else default. */
+    fun geometryOnly(): AdjustmentParams = AdjustmentParams(
+        flipH = flipH, flipV = flipV, rotation = rotation, straighten = straighten,
+        cropLeft = cropLeft, cropTop = cropTop, cropRight = cropRight, cropBottom = cropBottom, cropAspect = cropAspect
+    )
 }

@@ -123,11 +123,22 @@ class PhotoRepository(private val context: Context) {
     ): Bitmap {
         val full = loadBitmap(uri)
         val maxDim = options.size.maxDimension
-        val sized = if (maxDim != null && max(full.width, full.height) > maxDim) {
-            Lut3DProcessor.createThumbnail(full, maxDim).also { if (it !== full) full.recycle() }
+        // Pre-shrink only when even the crop would stay above the target size,
+        // so the final longest side matches the chosen export size after cropping.
+        val cropShare = if (adjustments.hasGeometry) {
+            max(adjustments.cropRight - adjustments.cropLeft, adjustments.cropBottom - adjustments.cropTop).coerceIn(0.05f, 1f)
+        } else 1f
+        val preMax = maxDim?.let { (it / cropShare).toInt() }
+        val sized = if (preMax != null && max(full.width, full.height) > preMax) {
+            Lut3DProcessor.createThumbnail(full, preMax).also { if (it !== full) full.recycle() }
         } else full
         val edited = withContext(Dispatchers.Default) { Lut3DProcessor.apply(sized, lut, adjustments) }
         if (edited !== sized) sized.recycle()
+        if (maxDim != null && max(edited.width, edited.height) > maxDim) {
+            val fitted = Lut3DProcessor.createThumbnail(edited, maxDim)
+            if (fitted !== edited) edited.recycle()
+            return fitted
+        }
         return edited
     }
 

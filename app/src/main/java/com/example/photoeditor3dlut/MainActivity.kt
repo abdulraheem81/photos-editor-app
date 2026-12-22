@@ -82,7 +82,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.photoeditor3dlut.ui.EditorUiState
 import com.example.photoeditor3dlut.ui.EditorViewModel
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import com.example.photoeditor3dlut.filter.ImageEngine
 import com.example.photoeditor3dlut.ui.studio.AboutPanel
+import com.example.photoeditor3dlut.ui.studio.CropBox
+import com.example.photoeditor3dlut.ui.studio.ViewerState
+import com.example.photoeditor3dlut.ui.studio.rememberViewerState
 import com.example.photoeditor3dlut.ui.studio.AuroraBackground
 import com.example.photoeditor3dlut.ui.studio.DeveloperInfo
 import com.example.photoeditor3dlut.ui.studio.CompareViewer
@@ -155,6 +161,13 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
     var proPrompt by remember { mutableStateOf<Lut3D?>(null) }
     var showProDialog by remember { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    // Zoom & pan live here, so they stay the same while you switch looks, tools, modes or photos.
+    val viewerState = rememberViewerState()
+    LaunchedEffect(mode, category) { viewModel.setCropEditing(mode == 0 && category == ToolCategory.CROP) }
+    val frameAspect = if (state.baseWidth > 0 && state.baseHeight > 0) {
+        val (fw, fh) = ImageEngine.orientedSize(state.baseWidth, state.baseHeight, state.adjustments.rotation)
+        fw.toFloat() / fh
+    } else 1f
     val context = LocalContext.current
     val versionName = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0"
@@ -280,7 +293,17 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                         onToggleCompare = { compare = !compare },
                         onHold = { holdOriginal = it },
                         onToggleHistogram = { showHistogram = !showHistogram },
-                        onReset = { viewModel.resetAdjustments() }
+                        onReset = { viewModel.resetAdjustments() },
+                        viewerState = viewerState,
+                        onCropChange = { b ->
+                            viewModel.updateAdjustments {
+                                it.copy(cropLeft = b.left, cropTop = b.top, cropRight = b.right, cropBottom = b.bottom)
+                            }
+                        },
+                        canUndo = viewModel.history.canUndo,
+                        canRedo = viewModel.history.canRedo,
+                        onUndo = { viewModel.undo() },
+                        onRedo = { viewModel.redo() }
                     )
                 } else {
                     BatchStage(state = state, images = bulkImages, onPick = pickBulk)
@@ -307,6 +330,7 @@ fun PhotoEditorApp(viewModel: EditorViewModel = viewModel()) {
                     contentHeight = 214.dp,
                     onImportCube = { cubePicker.launch(arrayOf("*/*")) },
                     isLocked = isLocked,
+                    frameAspect = frameAspect,
                     onLockedSelect = {
                         proPrompt = it
                         showProDialog = true
@@ -538,17 +562,29 @@ private fun SingleStage(
     onToggleCompare: () -> Unit,
     onHold: (Boolean) -> Unit,
     onToggleHistogram: () -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    viewerState: ViewerState,
+    onCropChange: (CropBox) -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit
 ) {
+    val cropMode = state.cropEditing
+    val a = state.adjustments
     Box(Modifier.fillMaxSize()) {
         CompareViewer(
             before = original,
             after = preview,
             modifier = Modifier.fillMaxSize(),
-            compare = compare,
-            showOriginal = holdOriginal,
+            compare = compare && !cropMode,
+            showOriginal = holdOriginal && !cropMode,
             busy = state.isRendering || state.isSavingSingle,
-            resetKey = state.singleUri
+            state = viewerState,
+            cropMode = cropMode,
+            crop = CropBox(a.cropLeft, a.cropTop, a.cropRight, a.cropBottom),
+            cropAspect = a.cropAspect,
+            onCropChange = onCropChange
         ) {
             EmptyStageHint(
                 title = "Open a photo",
@@ -560,7 +596,7 @@ private fun SingleStage(
 
         if (preview != null) {
             AnimatedVisibility(
-                visible = showHistogram && !compare,
+                visible = showHistogram && !compare && !cropMode,
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
                 modifier = Modifier
@@ -583,10 +619,23 @@ private fun SingleStage(
                     .padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconOrb(Icons.Rounded.BarChart, "Histogram", onToggleHistogram, active = showHistogram, size = 40.dp)
-                IconOrb(Icons.Rounded.Compare, "Split compare", onToggleCompare, active = compare, size = 40.dp)
-                HoldOrb(Icons.Rounded.Visibility, "Hold to see original", onHold, size = 40.dp)
+                if (!cropMode) {
+                    IconOrb(Icons.Rounded.BarChart, "Histogram", onToggleHistogram, active = showHistogram, size = 40.dp)
+                    IconOrb(Icons.Rounded.Compare, "Split compare", onToggleCompare, active = compare, size = 40.dp)
+                    HoldOrb(Icons.Rounded.Visibility, "Hold to see original", onHold, size = 40.dp)
+                }
                 IconOrb(Icons.Rounded.Refresh, "Reset adjustments", onReset, enabled = !state.adjustments.isDefault, size = 40.dp)
+            }
+            if (!compare || cropMode) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconOrb(Icons.AutoMirrored.Rounded.Undo, "Undo", onUndo, enabled = canUndo, size = 38.dp)
+                    IconOrb(Icons.AutoMirrored.Rounded.Redo, "Redo", onRedo, enabled = canRedo, size = 38.dp)
+                }
             }
         }
     }

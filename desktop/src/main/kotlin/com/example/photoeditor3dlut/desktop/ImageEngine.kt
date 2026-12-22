@@ -5,6 +5,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -59,9 +61,11 @@ object ImageEngine {
 
         val needsGlow = adj.bloom > 0.001f || adj.halation > 0.001f
         val needsClarity = abs(adj.clarity) > 0.001f
-        val low = if (needsGlow || needsClarity) {
-            buildLowRes(src, width, height, grader, needsGlow, needsClarity)
+        val needsHaze = abs(adj.dehaze) > 0.001f
+        val low = if (needsGlow || needsClarity || needsHaze) {
+            buildLowRes(src, width, height, grader, needsGlow, needsClarity, needsHaze)
         } else null
+        val sharpen = adj.sharpen.coerceIn(0f, 1f) * 2.2f
 
         val maxDim = max(width, height)
         val cx = (width - 1) * 0.5f
@@ -126,7 +130,17 @@ object ImageEngine {
                         val l = luma(c[0], c[1], c[2])
                         detail = l - low.sample1(low.blurLuma, x, y)
                     }
-                    grader.grade(c, detail)
+                    var fine = 0f
+                    if (sharpen > 0f) {
+                        val xl = if (x > 0) src[i - 1] else px
+                        val xr = if (x < width - 1) src[i + 1] else px
+                        val yu = if (y > 0) src[i - width] else px
+                        val yd = if (y < height - 1) src[i + width] else px
+                        val around = (lumaOf(xl) + lumaOf(xr) + lumaOf(yu) + lumaOf(yd)) * 0.25f
+                        fine = (lumaOf(px) - around) * sharpen
+                    }
+                    val haze = if (low != null && low.haze != null) low.sample1(low.haze, x, y) else 0f
+                    grader.grade(c, detail, fine, haze)
 
                     var r = c[0]
                     var g = c[1]
@@ -269,11 +283,142 @@ object ImageEngine {
         return out
     }
 
+    // ------------------------------------------------------------------ geometry
+
+    /** Result of a crop / rotate / straighten pass. */
+    class Frame(val pixels: IntArray, val width: Int, val height: Int)
+
+    /** Size of the image after flips and 90° rotations (before straighten and crop). */
+    fun orientedSize(width: Int, height: Int, rotation: Int): Pair<Int, Int> =
+        if (((rotation % 4) + 4) % 4 % 2 == 1) height to width else width to height
+
+    /**
+     * Effective crop rectangle in oriented-frame pixels [left, top, right, bottom].
+     * With [AdjustmentParams.cropAspect] set, the rectangle is trimmed around its center so every
+     * photo (also in batch mode, whatever its shape) gets exactly that aspect ratio.
+     */
+    fun cropRect(frameW: Int, frameH: Int, adj: AdjustmentParams): FloatArray {
+        var l = adj.cropLeft.coerceIn(0f, 1f) * frameW
+        var t = adj.cropTop.coerceIn(0f, 1f) * frameH
+        var r = adj.cropRight.coerceIn(0f, 1f) * frameW
+        var b = adj.cropBottom.coerceIn(0f, 1f) * frameH
+        if (r - l < 1f) { l = 0f; r = frameW.toFloat() }
+        if (b - t < 1f) { t = 0f; b = frameH.toFloat() }
+        val a = adj.cropAspect
+        if (a > 0f) {
+            val w = r - l
+            val h = b - t
+            if (w / h > a) {
+                val nw = h * a
+                val cx = (l + r) / 2f
+                l = cx - nw / 2f; r = cx + nw / 2f
+            } else {
+                val nh = w / a
+                val cy = (t + b) / 2f
+                t = cy - nh / 2f; b = cy + nh / 2f
+            }
+        }
+        return floatArrayOf(l, t, r, b)
+    }
+
+    /**
+     * Applies flips, 90° rotation, straighten (with automatic zoom so no empty corners show) and,
+     * when [includeCrop] is true, the crop. Bilinear resampling, multi-threaded.
+     */
+    fun applyGeometry(
+        src: IntArray,
+        width: Int,
+        height: Int,
+        adj: AdjustmentParams,
+        includeCrop: Boolean = true
+    ): Frame {
+        val rot = ((adj.rotation % 4) + 4) % 4
+        val (fw, fh) = orientedSize(width, height, rot)
+        val theta = Math.toRadians(adj.straighten.coerceIn(-45f, 45f).toDouble())
+        val ct = cos(theta).toFloat()
+        val st = sin(theta).toFloat()
+        val ac = abs(ct)
+        val asn = abs(st)
+        val scale = if (adj.straighten == 0f) 1f else max((fw * ac + fh * asn) / fw, (fw * asn + fh * ac) / fh)
+        val rect = if (includeCrop) cropRect(fw, fh, adj) else floatArrayOf(0f, 0f, fw.toFloat(), fh.toFloat())
+
+        val identity = rot == 0 && !adj.flipH && !adj.flipV && adj.straighten == 0f &&
+            rect[0] <= 0f && rect[1] <= 0f && rect[2] >= fw && rect[3] >= fh
+        if (identity) return Frame(src, width, height)
+
+        val ow = max(1, (rect[2] - rect[0]).roundToInt())
+        val oh = max(1, (rect[3] - rect[1]).roundToInt())
+        val sx = (rect[2] - rect[0]) / ow
+        val sy = (rect[3] - rect[1]) / oh
+        val out = IntArray(ow * oh)
+        val cx = fw / 2f
+        val cy = fh / 2f
+        val invScale = 1f / scale
+        val bands = min(oh, Runtime.getRuntime().availableProcessors() * 4).coerceAtLeast(1)
+        val rows = (oh + bands - 1) / bands
+
+        IntStream.range(0, bands).parallel().forEach { band ->
+            val y0 = band * rows
+            val y1 = min(oh, y0 + rows)
+            for (oy in y0 until y1) {
+                val fy = rect[1] + (oy + 0.5f) * sy
+                for (ox in 0 until ow) {
+                    val fx = rect[0] + (ox + 0.5f) * sx
+                    // undo straighten (rotate back around the frame center, undo auto-zoom)
+                    val dx = fx - cx
+                    val dy = fy - cy
+                    val ux = (dx * ct + dy * st) * invScale + cx
+                    val uy = (-dx * st + dy * ct) * invScale + cy
+                    // undo 90° rotations (clockwise quarter turns)
+                    var px: Float
+                    var py: Float
+                    when (rot) {
+                        1 -> { px = uy; py = height - ux }
+                        2 -> { px = width - ux; py = height - uy }
+                        3 -> { px = width - uy; py = ux }
+                        else -> { px = ux; py = uy }
+                    }
+                    if (adj.flipH) px = width - px
+                    if (adj.flipV) py = height - py
+                    out[oy * ow + ox] = bilinear(src, width, height, px - 0.5f, py - 0.5f)
+                }
+            }
+        }
+        return Frame(out, ow, oh)
+    }
+
+    private fun bilinear(src: IntArray, w: Int, h: Int, x: Float, y: Float): Int {
+        val xc = x.coerceIn(0f, (w - 1).toFloat())
+        val yc = y.coerceIn(0f, (h - 1).toFloat())
+        val x0 = xc.toInt()
+        val y0 = yc.toInt()
+        val x1 = min(x0 + 1, w - 1)
+        val y1 = min(y0 + 1, h - 1)
+        val tx = xc - x0
+        val ty = yc - y0
+        val p00 = src[y0 * w + x0]
+        val p10 = src[y0 * w + x1]
+        val p01 = src[y1 * w + x0]
+        val p11 = src[y1 * w + x1]
+        var result = 0
+        var shift = 0
+        while (shift <= 24) {
+            val a = ((p00 ushr shift) and 0xFF) + (((p10 ushr shift) and 0xFF) - ((p00 ushr shift) and 0xFF)) * tx
+            val b = ((p01 ushr shift) and 0xFF) + (((p11 ushr shift) and 0xFF) - ((p01 ushr shift) and 0xFF)) * tx
+            val v = (a + (b - a) * ty + 0.5f).toInt().coerceIn(0, 255)
+            result = result or (v shl shift)
+            shift += 8
+        }
+        return result
+    }
+
     // ------------------------------------------------------------------ internals
 
     private const val INV255 = 1f / 255f
 
     private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
+    private fun lumaOf(p: Int): Float =
+        (((p ushr 16) and 0xFF) * 0.2126f + ((p ushr 8) and 0xFF) * 0.7152f + (p and 0xFF) * 0.0722f) * INV255
     private fun mixf(a: Float, b: Float, t: Float) = a + (b - a) * t
     private fun screen(base: Float, light: Float): Float {
         val l = light.coerceIn(0f, 1f)
@@ -311,11 +456,33 @@ object ImageEngine {
         private val maxIdx = lut.size - 1
         private val strideG = lut.size * 3
         private val strideB = lut.size * lut.size * 3
+        private val whites = adj.whites
+        private val blacks = adj.blacks
+        private val dehaze = adj.dehaze.coerceIn(-1f, 1f)
+        private val splitShadow = hueColor(adj.splitShadowHue)
+        private val splitHighlight = hueColor(adj.splitHighlightHue)
+        private val splitShadowAmt = adj.splitShadowAmount.coerceIn(0f, 1f)
+        private val splitHighlightAmt = adj.splitHighlightAmount.coerceIn(0f, 1f)
 
-        fun grade(c: FloatArray, detail: Float) {
+        fun grade(c: FloatArray, detail: Float, fine: Float = 0f, haze: Float = 0f) {
             var r = c[0] * expMul
             var g = c[1] * expMul
             var b = c[2] * expMul
+
+            if (dehaze > 0f) {
+                // Remove the estimated airlight veil, then restore some color.
+                val k = (haze * dehaze * 0.7f).coerceIn(0f, 0.6f)
+                val inv = 1f / (1f - k)
+                r = (r - k) * inv + k * 0.25f
+                g = (g - k) * inv + k * 0.25f
+                b = (b - k) * inv + k * 0.25f
+                val l = luma(r, g, b)
+                val sat = 1f + dehaze * 0.25f
+                r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat
+            } else if (dehaze < 0f) {
+                val k = -dehaze * 0.45f
+                r += (0.82f - r) * k; g += (0.84f - g) * k; b += (0.87f - b) * k
+            }
 
             if (warmth != 0f || tint != 0f) {
                 r += warmth * 0.10f + tint * 0.035f
@@ -327,12 +494,15 @@ object ImageEngine {
                 g = (g - 0.5f) * contrast + 0.5f
                 b = (b - 0.5f) * contrast + 0.5f
             }
-            if (highlights != 0f || shadows != 0f || clarity != 0f) {
+            if (highlights != 0f || shadows != 0f || clarity != 0f || whites != 0f || blacks != 0f || fine != 0f) {
                 val l = luma(r, g, b).coerceIn(0f, 1f)
                 val sw = (1f - l) * (1f - l)
                 val hw = l * l
                 var d = shadows * 0.32f * sw + highlights * 0.32f * hw
+                if (whites != 0f) d += whites * 0.22f * hw * hw
+                if (blacks != 0f) d += blacks * 0.22f * sw * sw
                 if (clarity != 0f) d += detail * clarity * 1.4f * (0.25f + 3f * l * (1f - l))
+                d += fine
                 r += d; g += d; b += d
             }
             if (saturation != 1f) {
@@ -387,6 +557,29 @@ object ImageEngine {
             } else {
                 c[0] = r; c[1] = g; c[2] = b
             }
+
+            if (splitShadowAmt > 0f || splitHighlightAmt > 0f) {
+                val l = luma(c[0], c[1], c[2]).coerceIn(0f, 1f)
+                val sw = (1f - l) * (1f - l) * splitShadowAmt * 0.5f
+                val hw = l * l * splitHighlightAmt * 0.4f
+                for (k in 0..2) {
+                    c[k] = (c[k] + (splitShadow[k] - 0.5f) * sw + (splitHighlight[k] - 0.5f) * hw).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+
+    /** Fully saturated color for a hue in degrees. */
+    private fun hueColor(hue: Float): FloatArray {
+        val h = ((hue % 360f) + 360f) % 360f / 60f
+        val x = 1f - abs(h % 2f - 1f)
+        return when (h.toInt()) {
+            0 -> floatArrayOf(1f, x, 0f)
+            1 -> floatArrayOf(x, 1f, 0f)
+            2 -> floatArrayOf(0f, 1f, x)
+            3 -> floatArrayOf(0f, x, 1f)
+            4 -> floatArrayOf(x, 0f, 1f)
+            else -> floatArrayOf(1f, 0f, x)
         }
     }
 
@@ -397,7 +590,8 @@ object ImageEngine {
         private val scaleX: Float,
         private val scaleY: Float,
         val glow: FloatArray?,
-        val blurLuma: FloatArray?
+        val blurLuma: FloatArray?,
+        val haze: FloatArray? = null
     ) {
         fun sample1(map: FloatArray, x: Int, y: Int): Float {
             val fx = ((x + 0.5f) * scaleX - 0.5f).coerceIn(0f, (lw - 1).toFloat())
@@ -440,7 +634,8 @@ object ImageEngine {
         height: Int,
         grader: Grader,
         glow: Boolean,
-        clarity: Boolean
+        clarity: Boolean,
+        haze: Boolean = false
     ): LowRes {
         val f = max(1, ceil(max(width, height) / LOW_RES_TARGET.toFloat()).toInt())
         val lw = (width + f - 1) / f
@@ -490,7 +685,16 @@ object ImageEngine {
             glowMap = gm
         }
 
-        return LowRes(lw, lh, lw / width.toFloat(), lh / height.toFloat(), glowMap, blurLuma)
+        var hazeMap: FloatArray? = null
+        if (haze) {
+            // Dark-channel style airlight estimate: blurred minimum of R, G, B.
+            val hm = FloatArray(lw * lh)
+            for (i in hm.indices) hm[i] = min(sums[i * 3], min(sums[i * 3 + 1], sums[i * 3 + 2]))
+            boxBlur(hm, lw, lh, 1, max(1, (max(lw, lh) * 0.06f).toInt()), 3)
+            hazeMap = hm
+        }
+
+        return LowRes(lw, lh, lw / width.toFloat(), lh / height.toFloat(), glowMap, blurLuma, hazeMap)
     }
 
     /** Separable box blur, [passes] times (≈ gaussian), on interleaved [ch]-channel data. */

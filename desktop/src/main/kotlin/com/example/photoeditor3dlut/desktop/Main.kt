@@ -84,7 +84,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.foundation.focusable
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import com.example.photoeditor3dlut.desktop.studio.AboutPanel
+import com.example.photoeditor3dlut.desktop.studio.CropBox
+import com.example.photoeditor3dlut.desktop.studio.EditHistory
+import com.example.photoeditor3dlut.desktop.studio.rememberViewerState
 import com.example.photoeditor3dlut.desktop.studio.AuroraBackground
 import com.example.photoeditor3dlut.desktop.studio.DeveloperInfo
 import com.example.photoeditor3dlut.desktop.studio.CompareViewer
@@ -170,6 +181,11 @@ fun DesktopPhotoEditorApp() {
     var holdOriginal by remember { mutableStateOf(false) }
     var showHistogram by remember { mutableStateOf(true) }
     var showAbout by remember { mutableStateOf(false) }
+    // Zoom & pan are hoisted: they stay the same while you switch looks, tools, modes or photos.
+    val viewerState = rememberViewerState()
+    val history = remember { EditHistory<Pair<Lut3D, AdjustmentParams>>() }
+    val cropMode = mode == 0 && category == ToolCategory.CROP
+    val rootFocus = remember { FocusRequester() }
 
     var bulkFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var bulkBase by remember { mutableStateOf<List<BufferedImage>>(emptyList()) }
@@ -198,13 +214,18 @@ fun DesktopPhotoEditorApp() {
         val adj = adjustments
         jobs.preview?.cancel()
         rendering = true
+        // The Crop tool shows the whole frame with the crop box on top.
+        val includeCrop = !(mode == 0 && category == ToolCategory.CROP)
         jobs.preview = scope.launch(Dispatchers.Default) {
-            val edited = DesktopLut3DProcessor.apply(base, preset, adj) { isActive }
+            val edited = DesktopLut3DProcessor.apply(base, preset, adj, includeCrop) { isActive }
             val hist = DesktopLut3DProcessor.histogram(edited)
             val bitmap = edited.toComposeImageBitmap()
+            // "Before" gets the same crop/rotation so the compare view lines up.
+            val original = DesktopLut3DProcessor.geometry(base, adj, includeCrop).toComposeImageBitmap()
             ensureActive()
             withContext(Dispatchers.Main) {
                 previewImage = bitmap
+                originalImage = original
                 histogram = hist
                 rendering = false
             }
@@ -251,6 +272,42 @@ fun DesktopPhotoEditorApp() {
     }
 
     LaunchedEffect(Unit) { refreshThumbnails() }
+    LaunchedEffect(cropMode) { refreshPreview() }
+    LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
+
+    fun editAdjustments(transform: (AdjustmentParams) -> AdjustmentParams) {
+        val old = adjustments
+        val new = transform(old)
+        if (new == old) return
+        history.record(selectedPreset to old)
+        adjustments = new
+        val onlyCropMoved = old.copy(
+            cropLeft = new.cropLeft, cropTop = new.cropTop, cropRight = new.cropRight,
+            cropBottom = new.cropBottom, cropAspect = new.cropAspect
+        ) == new
+        if (cropMode && onlyCropMoved) refreshBulkPreviews() else refreshAll()
+    }
+
+    fun choosePreset(preset: Lut3D) {
+        if (preset.id == selectedPreset.id) return
+        history.record(selectedPreset to adjustments, merge = false)
+        selectedPreset = preset
+        refreshAll()
+    }
+
+    fun undo() {
+        val (p, a) = history.undo(selectedPreset to adjustments) ?: return
+        selectedPreset = p
+        adjustments = a
+        refreshAll()
+    }
+
+    fun redo() {
+        val (p, a) = history.redo(selectedPreset to adjustments) ?: return
+        selectedPreset = p
+        adjustments = a
+        refreshAll()
+    }
     val loadThumb: suspend (ExplorerImage, Int) -> ImageBitmap? = { img, px -> library.thumbnail(img, px) }
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
@@ -312,7 +369,7 @@ fun DesktopPhotoEditorApp() {
             var outName = ""
             val result = runCatching {
                 val full = ImageIO.read(file) ?: error("Cannot read source image")
-                val edited = DesktopLut3DProcessor.apply(resizeForExport(full, options), preset, adj)
+                val edited = resizeForExport(DesktopLut3DProcessor.apply(full, preset, adj), options)
                 val out = reserveUniqueFile(dir, sanitizeFileName(options.name, "edited_${file.nameWithoutExtension}"), options.format.extension)
                 outName = out.name
                 writeImage(edited, out, options)
@@ -410,7 +467,7 @@ fun DesktopPhotoEditorApp() {
                     semaphore.withPermit {
                         runCatching {
                             val img = ImageIO.read(file) ?: error("unreadable")
-                            val edited = DesktopLut3DProcessor.apply(resizeForExport(img, options), preset, adj)
+                            val edited = resizeForExport(DesktopLut3DProcessor.apply(img, preset, adj), options)
                             val out = reserveUniqueFile(
                                 outDir,
                                 sanitizeFileName(prefix + file.nameWithoutExtension, file.nameWithoutExtension),
@@ -449,7 +506,21 @@ fun DesktopPhotoEditorApp() {
         }
     }
 
-    AuroraBackground {
+    AuroraBackground(
+        Modifier
+            .focusRequester(rootFocus)
+            .focusable()
+            .onPreviewKeyEvent { e ->
+                val mod = e.isCtrlPressed || e.isMetaPressed
+                when {
+                    e.type != KeyEventType.KeyDown || !mod -> false
+                    e.key == Key.Z && e.isShiftPressed -> { redo(); true }
+                    e.key == Key.Z -> { undo(); true }
+                    e.key == Key.Y -> { redo(); true }
+                    else -> false
+                }
+            }
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -484,6 +555,10 @@ fun DesktopPhotoEditorApp() {
                     height = 46.dp
                 )
                 Spacer(Modifier.width(16.dp))
+                IconOrb(Icons.AutoMirrored.Rounded.Undo, "Undo (Ctrl/⌘+Z)", { undo() }, enabled = history.canUndo)
+                Spacer(Modifier.width(10.dp))
+                IconOrb(Icons.AutoMirrored.Rounded.Redo, "Redo (Ctrl/⌘+Shift+Z)", { redo() }, enabled = history.canRedo)
+                Spacer(Modifier.width(10.dp))
                 IconOrb(Icons.Rounded.Info, "About", { showAbout = true })
                 Spacer(Modifier.width(10.dp))
                 IconOrb(Icons.Rounded.FileOpen, "Import .cube LUT", { importCube() })
@@ -492,6 +567,7 @@ fun DesktopPhotoEditorApp() {
                     Icons.Rounded.Refresh,
                     "Reset adjustments",
                     {
+                        history.record(selectedPreset to adjustments, merge = false)
                         adjustments = AdjustmentParams()
                         selectedPreset = presets.first()
                         refreshAll()
@@ -510,10 +586,16 @@ fun DesktopPhotoEditorApp() {
                             before = originalImage,
                             after = previewImage,
                             modifier = Modifier.fillMaxSize(),
-                            compare = compare,
-                            showOriginal = holdOriginal,
+                            compare = compare && !cropMode,
+                            showOriginal = holdOriginal && !cropMode,
                             busy = rendering || saving,
-                            resetKey = singleFile
+                            state = viewerState,
+                            cropMode = cropMode,
+                            crop = CropBox(adjustments.cropLeft, adjustments.cropTop, adjustments.cropRight, adjustments.cropBottom),
+                            cropAspect = adjustments.cropAspect,
+                            onCropChange = { b ->
+                                editAdjustments { it.copy(cropLeft = b.left, cropTop = b.top, cropRight = b.right, cropBottom = b.bottom) }
+                            }
                         ) {
                             EmptyStageHint(
                                 title = "Open a photo",
@@ -522,7 +604,7 @@ fun DesktopPhotoEditorApp() {
                                 onClick = { pickSingle() }
                             )
                         }
-                        if (previewImage != null) {
+                        if (previewImage != null && !cropMode) {
                             Row(
                                 Modifier
                                     .align(Alignment.BottomEnd)
@@ -583,15 +665,13 @@ fun DesktopPhotoEditorApp() {
                         presets = presets,
                         selectedPresetId = selectedPreset.id,
                         presetThumbs = presetThumbs,
-                        onSelectPreset = {
-                            selectedPreset = it
-                            refreshAll()
-                        },
+                        onSelectPreset = { choosePreset(it) },
                         adjustments = adjustments,
-                        onUpdate = { transform ->
-                            adjustments = transform(adjustments)
-                            refreshAll()
-                        },
+                        onUpdate = { transform -> editAdjustments(transform) },
+                        frameAspect = singleBase?.let {
+                            val (fw, fh) = ImageEngine.orientedSize(it.width, it.height, adjustments.rotation)
+                            fw.toFloat() / fh
+                        } ?: 1f,
                         modifier = Modifier.weight(1f),
                         contentHeight = null,
                         onImportCube = { importCube() }

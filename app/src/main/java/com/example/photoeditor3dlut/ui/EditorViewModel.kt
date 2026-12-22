@@ -16,6 +16,7 @@ import com.example.photoeditor3dlut.filter.ImageEngine
 import com.example.photoeditor3dlut.filter.Lut3D
 import com.example.photoeditor3dlut.filter.Lut3DPresets
 import com.example.photoeditor3dlut.filter.Lut3DProcessor
+import com.example.photoeditor3dlut.ui.studio.EditHistory
 import com.example.photoeditor3dlut.ui.studio.ExplorerImage
 import com.example.photoeditor3dlut.ui.studio.ExportOptions
 import com.example.photoeditor3dlut.ui.studio.sanitizeFileName
@@ -45,6 +46,10 @@ data class EditorUiState(
     // Single photo mode
     val singleUri: Uri? = null,
     val singleOriginal: Bitmap? = null,
+    val baseWidth: Int = 0,
+    val baseHeight: Int = 0,
+    /** True while the Crop tool is open: the preview shows the whole frame with the crop box on top. */
+    val cropEditing: Boolean = false,
     val singlePreview: Bitmap? = null,
     val histogram: Histogram? = null,
     val isRendering: Boolean = false,
@@ -72,6 +77,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = PhotoRepository(application.applicationContext)
     val library = MediaLibrary(application.applicationContext)
     val ads = AdsManager(application)
+
+    /** Undo / redo of look + adjustments (including crop). */
+    val history = EditHistory<Pair<Lut3D, AdjustmentParams>>()
+    private fun snapshot() = _uiState.value.selectedPreset to _uiState.value.adjustments
 
     /** Emits after every successful export (the UI shows an interstitial, rate-limited). */
     private val _exportFinished = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -121,7 +130,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             singleBase = base
-            _uiState.update { it.copy(singleOriginal = base) }
+            _uiState.update { it.copy(singleOriginal = base, baseWidth = base.width, baseHeight = base.height) }
             renderSinglePreview()
             withContext(Dispatchers.Default) {
                 val mini = Lut3DProcessor.createThumbnail(base, 200)
@@ -154,18 +163,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectPreset(preset: Lut3D) {
+        if (preset.id == _uiState.value.selectedPreset.id) return
+        history.record(snapshot(), merge = false)
         _uiState.update { it.copy(selectedPreset = preset) }
         renderAll()
     }
 
     fun updateAdjustments(transform: (AdjustmentParams) -> AdjustmentParams) {
-        _uiState.update { it.copy(adjustments = transform(it.adjustments)) }
-        renderAll()
+        val old = _uiState.value.adjustments
+        val new = transform(old)
+        if (new == old) return
+        history.record(snapshot())
+        _uiState.update { it.copy(adjustments = new) }
+        // While cropping, the preview shows the whole frame: moving the crop box needs no re-render.
+        val onlyCropMoved = old.copy(
+            cropLeft = new.cropLeft, cropTop = new.cropTop, cropRight = new.cropRight,
+            cropBottom = new.cropBottom, cropAspect = new.cropAspect
+        ) == new
+        if (_uiState.value.cropEditing && onlyCropMoved) renderBulkPreviews() else renderAll()
     }
 
     fun resetAdjustments() {
+        history.record(snapshot(), merge = false)
         _uiState.update { it.copy(adjustments = AdjustmentParams(), singleMessage = "All adjustments reset") }
         renderAll()
+    }
+
+    fun undo() {
+        val (preset, adj) = history.undo(snapshot()) ?: return
+        _uiState.update { it.copy(selectedPreset = preset, adjustments = adj) }
+        renderAll()
+    }
+
+    fun redo() {
+        val (preset, adj) = history.redo(snapshot()) ?: return
+        _uiState.update { it.copy(selectedPreset = preset, adjustments = adj) }
+        renderAll()
+    }
+
+    /** The Crop tool shows the uncropped frame; other tools show the cropped result. */
+    fun setCropEditing(editing: Boolean) {
+        if (_uiState.value.cropEditing == editing) return
+        _uiState.update { it.copy(cropEditing = editing) }
+        renderSinglePreview()
     }
 
     fun showMessage(message: String) {
@@ -187,10 +227,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         previewJob?.cancel()
         _uiState.update { it.copy(isRendering = true) }
         previewJob = viewModelScope.launch(Dispatchers.Default) {
-            val edited = Lut3DProcessor.apply(base, state.selectedPreset, state.adjustments) { isActive }
+            val includeCrop = !state.cropEditing
+            val edited = Lut3DProcessor.apply(base, state.selectedPreset, state.adjustments, includeCrop) { isActive }
+            // The "before" image gets the same crop/rotation so the compare view lines up.
+            val original = Lut3DProcessor.geometry(base, state.adjustments, includeCrop)
             val hist = Lut3DProcessor.histogram(edited)
             ensureActive()
-            _uiState.update { it.copy(singlePreview = edited, histogram = hist, isRendering = false) }
+            _uiState.update { it.copy(singlePreview = edited, singleOriginal = original, histogram = hist, isRendering = false) }
         }
     }
 
