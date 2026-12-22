@@ -138,17 +138,19 @@ jobs:
           path: release-files/*
 
   # ------------------------------------------------------------------ GitHub release
+  # The release is published as soon as the APK is ready; desktop installers are
+  # attached by the next job when they finish, so a slow macOS queue never delays the APK.
   release:
-    name: Publish release
-    needs: [ android, desktop ]
+    name: Publish release (Android)
+    needs: [ android ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download APK + AAB
         uses: actions/download-artifact@v4
         with:
+          name: android-apk
           path: dist
-          merge-multiple: true
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -167,7 +169,29 @@ jobs:
             | macOS | `.dmg` |
             | Linux (Debian/Ubuntu) | `.deb` |
 
+            Desktop installers are added to this page a few minutes after the APK.
             To install the APK, allow installs from unknown sources on your phone.
 
             Built from ${{ github.sha }}.
+          files: dist/*
+
+  release-desktop:
+    name: Attach desktop installers
+    needs: [ release, desktop ]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download installers
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          fail_on_unmatched_files: false
           files: dist/*
